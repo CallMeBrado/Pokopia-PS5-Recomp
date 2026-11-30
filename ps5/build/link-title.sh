@@ -10,8 +10,10 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/env.sh"
 
 param="$POKOPIA/ps5/title/param.json"
 title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$param")
-out="$POKOPIA/ps5/dist/$title_id"
-work="$BUILD/link"
+out="${OUT_ROOT:-$POKOPIA/ps5/dist}/$title_id"
+work="${LINK_WORK:-$BUILD/link}"
+# rtld_7700000000.o moved to the game glue archive; an older build's copy must not link twice.
+rm -f "$BUILD/obj/runtime/rtld_7700000000.o"
 native="$VK/tooling/native"
 tool="$VK/build/host/ps5-native-tool"
 mkdir -p "$work/obj" "$work/stubs"
@@ -41,7 +43,8 @@ stub() {
 stub libSceAgc vendor/ps5/sdk/stubs/agc_canary_link_stub.c
 stub libSceAgcDriver vendor/ps5/sdk/stubs/agc_driver_canary_link_stub.c
 
-game_libs=("$BUILD/libpokopia-sdk-ps5.a" "$BUILD/libpokopia-main-ps5.a" "$BUILD/libpokopia-subsdk0-ps5.a")
+game_libs=("$BUILD/libpokopia-glue-ps5.a" "$BUILD/libpokopia-sdk-ps5.a" "$BUILD/libpokopia-main-ps5.a"
+   "$BUILD/libpokopia-subsdk0-ps5.a")
 for lib in "${game_libs[@]}" "$opus_build/libopus.a" "$RADV_ARCHIVE"; do
    [[ -f $lib ]] || { echo "missing $lib" >&2; exit 2; }
 done

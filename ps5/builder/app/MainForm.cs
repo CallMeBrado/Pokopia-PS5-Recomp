@@ -30,6 +30,7 @@ namespace PokopiaPS5Builder
             ("exfat", "Write the exFAT image"),
             ("ffpkg", "Write the UFS2 image (.ffpkg)"),
             ("ftp", "Upload the title to PS5"),
+            ("store", "Write the RecompStore game package"),
         };
 
         readonly string appDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -38,7 +39,7 @@ namespace PokopiaPS5Builder
 
         TextBox dumpBox, outBox, workBox, logBox, ps5AddressBox;
         Label dumpState, workState, stepLabel, timeLabel, iconLabel;
-        CheckBox folderCheck, exfatCheck, ffpkgCheck, ftpCheck, keepCheck;
+        CheckBox folderCheck, exfatCheck, ffpkgCheck, ftpCheck, storeCheck, keepCheck;
         NumericUpDown jobsBox;
         PictureBox iconPreview;
         ProgressBar bar;
@@ -127,6 +128,10 @@ namespace PokopiaPS5Builder
             exfatCheck = new CheckBox { Text = "exFAT image (.exfat) for ShadowMountPlus", AutoSize = true };
             ffpkgCheck = new CheckBox { Text = "UFS2 image (.ffpkg) for ShadowMountPlus", AutoSize = true };
             ftpCheck = new CheckBox { Text = "Upload directly to PS5 over FTP", AutoSize = true };
+            storeCheck = new CheckBox { Text = "Game package for RecompStore (PokopiaGamePackage)", AutoSize = true };
+            var storeHint = new Label { Text = "For the Pokopia title installed from RecompStore: pick this folder in\n"
+                                                + "RecompStore > Pokopia > Your game files.", AutoSize = true,
+                                        ForeColor = Color.DimGray, Margin = new Padding(20, 0, 0, 0) };
             var address = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(20, 0, 0, 0) };
             address.Controls.Add(new Label { Text = "PS5 IP address", AutoSize = true, Anchor = AnchorStyles.Left });
             ps5AddressBox = new TextBox { Width = 165, Enabled = false, AccessibleName = "PS5 IP address or host and port" };
@@ -140,7 +145,8 @@ namespace PokopiaPS5Builder
             };
             ftpHint.Enabled = false;
             keepCheck = new CheckBox { Text = "Keep the intermediate files (faster rebuilds, +30 GB)", AutoSize = true, Margin = new Padding(3, 10, 3, 3) };
-            fflow.Controls.AddRange(new Control[] { folderCheck, exfatCheck, ffpkgCheck, ftpCheck, address, ftpHint, keepCheck });
+            fflow.Controls.AddRange(new Control[] { folderCheck, exfatCheck, ffpkgCheck, ftpCheck, address, ftpHint,
+                                                    storeCheck, storeHint, keepCheck });
             formats.Controls.Add(fflow);
             options.Controls.Add(formats, 0, 0);
 
@@ -453,6 +459,7 @@ namespace PokopiaPS5Builder
             if (exfatCheck.Checked) formats.Add("exfat");
             if (ffpkgCheck.Checked) formats.Add("ffpkg");
             if (ftpCheck.Checked) formats.Add("ftp");
+            if (storeCheck.Checked) formats.Add("store");
             var ps5Address = ps5AddressBox.Text.Trim();
             if (ftpCheck.Checked && ps5Address.Length == 0)
             {
@@ -501,7 +508,10 @@ namespace PokopiaPS5Builder
             foreach (ListViewItem item in stepList.Items)
             {
                 var key = (string)item.Tag;
-                bool used = (key != "exfat" && key != "ffpkg" && key != "ftp") || formats.Contains(key);
+                bool full = formats.Any(f => f != "store");
+                bool used = key == "build" ? true
+                          : key == "title" ? full
+                          : (key != "exfat" && key != "ffpkg" && key != "ftp" && key != "store") || formats.Contains(key);
                 item.Text = "";
                 item.ForeColor = used ? SystemColors.WindowText : SystemColors.GrayText;
             }
@@ -658,7 +668,7 @@ namespace PokopiaPS5Builder
             stopButton.Enabled = running;
             openButton.Enabled = !running && outputs.Any(path => !IsFtpOutput(path));
             foreach (var c in new Control[] { dumpBox, outBox, workBox, folderCheck, exfatCheck, ffpkgCheck,
-                                               ftpCheck, keepCheck, jobsBox, pickIconButton, automaticIconButton })
+                                               ftpCheck, storeCheck, keepCheck, jobsBox, pickIconButton, automaticIconButton })
                 c.Enabled = !running;
             ps5AddressBox.Enabled = !running && ftpCheck.Checked;
         }
@@ -729,6 +739,7 @@ namespace PokopiaPS5Builder
                         case "folder": folderCheck.Checked = value == "1"; break;
                         case "exfat": exfatCheck.Checked = value == "1"; break;
                         case "ffpkg": ffpkgCheck.Checked = value == "1"; break;
+                        case "store": storeCheck.Checked = value == "1"; break;
                         case "ps5Address": ps5AddressBox.Text = value; break;
                         case "keep": keepCheck.Checked = value == "1"; break;
                         case "jobs": if (int.TryParse(value, out var j)) jobsBox.Value = Math.Max(1, Math.Min(256, j)); break;
@@ -748,7 +759,8 @@ namespace PokopiaPS5Builder
                 {
                     "dump=" + dumpBox.Text.Trim(), "out=" + outBox.Text.Trim(), "work=" + workBox.Text.Trim(),
                     "folder=" + (folderCheck.Checked ? 1 : 0), "exfat=" + (exfatCheck.Checked ? 1 : 0),
-                    "ffpkg=" + (ffpkgCheck.Checked ? 1 : 0), "keep=" + (keepCheck.Checked ? 1 : 0),
+                    "ffpkg=" + (ffpkgCheck.Checked ? 1 : 0), "store=" + (storeCheck.Checked ? 1 : 0),
+                    "keep=" + (keepCheck.Checked ? 1 : 0),
                     "jobs=" + (int)jobsBox.Value, "icon=" + (iconPath ?? ""),
                     "ps5Address=" + ps5AddressBox.Text.Trim(),
                 });

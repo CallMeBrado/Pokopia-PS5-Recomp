@@ -143,6 +143,8 @@ ps5/compat/include/orbis/libkernel.h
 ps5/compat/vkloader/vkloader.c
 ps5/compat/vkloader/vkloader.h
 ps5/compat/vkloader/vkthunks.c
+ps5/game-api/game_exports.cpp
+ps5/game-api/pokopia_game_api.h
 ps5/title/param.json
 sdk-bringup/graphics-sites.py
 sdk-bringup/worker-site.py

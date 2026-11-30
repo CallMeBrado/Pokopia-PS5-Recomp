@@ -26,6 +26,7 @@ SCRIPTS = [
     "ps5/build/prepare-packed-floats.py", "ps5/build/pack-shaders.py", "ps5/title/param.json",
     "cpu-probe/generate.py", "loader-probe/prepare.py", "sdk-bringup/worker-site.py",
     "sdk-bringup/graphics-sites.py", "gfx-bridge/build-romfs-index.py",
+    "ps5/game-api/game_exports.cpp", "ps5/game-api/pokopia_game_api.h",
 ]
 # Made from the dump by the builder: never shipped.
 GENERATED = ("cpu-probe/generated/", "loader-probe/generated/", "gfx-bridge/generated/", "gfx-bridge/sdk-graphics.inc",

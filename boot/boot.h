@@ -5,7 +5,15 @@
 #include <nxrecomp/ctx.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include "../loader-probe/generated/process.inc"
+#include "../ps5/game-api/pokopia_game_api.h"
+
+/* Process metadata from the game's NPDM, provided by the game module. */
+#define POKOPIA_MAIN_PRIORITY (pokopia_game->main_priority)
+#define POKOPIA_MAIN_CORE (pokopia_game->main_core)
+#define POKOPIA_MAIN_STACK_SIZE (pokopia_game->main_stack_size)
+#define POKOPIA_CORE_MASK (pokopia_game->core_mask)
+#define POKOPIA_PRIORITY_MASK (pokopia_game->priority_mask)
+#define POKOPIA_SYSTEM_RESOURCE_SIZE (pokopia_game->system_resource_size)
 
 #define POKOPIA_BOOT_HEAP_BASE UINT64_C(0x7800000000)
 #define POKOPIA_BOOT_STACK_REGION UINT64_C(0x7c00000000)

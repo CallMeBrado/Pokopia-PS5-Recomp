@@ -17,7 +17,7 @@ declare -A lift=(
    [sdk]="$POKOPIA/sdk-bringup/lift-graphics"
 )
 modules=("$@")
-(( ${#modules[@]} )) || modules=(subsdk0 sdk main)
+(( ${#modules[@]} )) || modules=(subsdk0 sdk main glue)
 jobs=${JOBS:-$(nproc)}
 # GAME_OPT overrides the optimization level (R96: -O2 by default, -O1 before);
 # GAME_OBJ_TAG keeps its objects apart.
@@ -52,9 +52,24 @@ compile_unit() {
    mv -- "$obj.tmp" "$obj"
 }
 
+# glue: the game side of ps5/game-api (the exports table over the generated tables)
+# and the recompiled rtld. Both are game-derived, so they build with the game.
+compile_glue() {
+   local out="$BUILD/obj/game-glue" objects=()
+   mkdir -p "$out"
+   ps5_cc -std=c++20 "${PS5_ARCH[@]}" -fno-exceptions -fno-rtti -I "$RECOMP/include" \
+      -c "$POKOPIA/ps5/game-api/game_exports.cpp" -o "$out/game_exports.o" || return 1
+   ps5_cc -std=gnu11 "${PS5_ARCH[@]}" "${PS5_DEFS[@]}" "${PS5_INCS[@]}" \
+      -c "$POKOPIA/cpu-probe/generated/rtld_7700000000.c" -o "$out/rtld_7700000000.o" || return 1
+   rm -f "$BUILD/libpokopia-glue-ps5.a"
+   "$SDK/bin/prospero-ar" rcs "$BUILD/libpokopia-glue-ps5.a" "$out/game_exports.o" "$out/rtld_7700000000.o"
+   echo "==> glue done: $(du -h "$BUILD/libpokopia-glue-ps5.a" | cut -f1)"
+}
+
 export SDK VK
 export -f ps5_cc game_object compile_unit
 for name in "${modules[@]}"; do
+   if [[ $name == glue ]]; then compile_glue; continue; fi
    src=${lift[$name]}
    out="$BUILD/obj/game-$name${GAME_OBJ_TAG:-}"
    mkdir -p "$out"

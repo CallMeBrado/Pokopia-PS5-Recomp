@@ -19,6 +19,7 @@
 #include <time.h>
 #endif
 
+#include <errno.h>
 #include <inttypes.h>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -29,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../cpu-probe/generated/lift-7700000000/funcs.h"
+#include "../../ps5/game-api/pokopia_game_api.h"
 #ifdef POKOPIA_BOOT_PROBE
 #include "../../boot/boot.h"
 #include "../../boot/host.h"
@@ -82,7 +83,13 @@
 #include "../../gfx-bridge/vk_adapter.h"
 #include "../../gfx-bridge/vk_ledger.h"
 #include "../../gfx-bridge/vk_program.h"
-#include "../../gfx-bridge/sdk-graphics.inc"
+#define POKOPIA_NV_INITIALIZE (pokopia_game->nv_initialize)
+#define POKOPIA_NV_INITIALIZE_DEFAULT (pokopia_game->nv_initialize_default)
+#define POKOPIA_NV_INITIALIZE_DEVTOOLS (pokopia_game->nv_initialize_devtools)
+#define POKOPIA_THREAD_CREATE (pokopia_game->thread_create)
+#define POKOPIA_THREAD_DESTROY (pokopia_game->thread_destroy)
+#define POKOPIA_GS_FLAG (pokopia_game->gs_flag)
+#define POKOPIA_NV_DRIVER_SLOT (pokopia_game->nv_driver_slot)
 #include "../../horizon/stack_source.h"
 #endif
 
@@ -90,21 +97,13 @@
 #ifdef _WIN32
 #define POKOPIA_LOADER_ASSET_DIR "generated"
 #else
-#define POKOPIA_LOADER_ASSET_DIR "/app0/modules"
+#define POKOPIA_LOADER_ASSET_DIR NULL /* <pokopia_game_dir>/modules */
 #endif
 #endif
 
-typedef struct {
-    uint64_t start, end;
-    uint32_t state, permission;
-} Segment;
-
-typedef struct {
-    const char *name;
-    uint64_t base;
-    size_t image_size, memory_size;
-    Segment segments[3];
-} Module;
+/* Game-derived tables come from the game module (ps5/game-api/pokopia_game_api.h). */
+typedef PokopiaGameSegment Segment;
+typedef PokopiaGameModule Module;
 
 typedef struct {
     uint64_t base, size;
@@ -112,20 +111,12 @@ typedef struct {
 } MemoryInfo;
 
 _Static_assert(sizeof(MemoryInfo) == 0x28, "Horizon MemoryInfo ABI");
-static const Module modules[] = {
-#include "../../loader-probe/generated/layout.inc"
-};
-
-static const struct {
-    uint64_t address;
-    void (*function)(Ctx *);
-} functions[] = {
-#include "../../loader-probe/generated/rtld_functions.inc"
-};
-
-static const uint64_t sdk_start =
-#include "../../loader-probe/generated/sdk_start.inc"
-;
+#define modules (pokopia_game->modules)
+/* Folder holding the game package's modules/, shaders/ and (optionally) romfs/:
+ * /app0 for a full title, /app0/game/<package> for a split one (game_loader.c). */
+const char *pokopia_game_dir = "/app0";
+#define module_count (pokopia_game->module_count)
+#define sdk_start (pokopia_game->sdk_start)
 static const uint64_t guest_limit = 1ULL << 39;
 static const uint64_t rtld_base = 0x7700000000ULL;
 #ifndef POKOPIA_BOOT_PROBE
@@ -1885,7 +1876,7 @@ static MemoryInfo query_memory(uint64_t address)
         return (MemoryInfo){ .base = guest_limit, .size = 0 - guest_limit, .type = 0x10 };
     uint64_t before = 0, after = guest_limit;
     MemoryInfo result;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < module_count; ++i) {
         const Module *module = &modules[i];
         for (size_t j = 0; j < 3; ++j) {
             Segment region = module->segments[j];
@@ -2097,7 +2088,7 @@ static void guest_cache_fill(uint64_t generation, uint64_t address)
     const bool in_heap = heap_size && address >= POKOPIA_BOOT_HEAP_BASE &&
                          address - POKOPIA_BOOT_HEAP_BASE < heap_size;
     bool in_module = false;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0] && !in_module; ++i)
+    for (size_t i = 0; i < module_count && !in_module; ++i)
         for (size_t j = 0; j < 3; ++j)
             if (address >= modules[i].base + modules[i].segments[j].start &&
                 address < modules[i].base + modules[i].segments[j].end)
@@ -3788,7 +3779,9 @@ static NvnFrontProgramLinkResult link_nvn_program(void *opaque, void *program,
             shaders = nvn_shader_cache_open(path, &status);
         free(path);
 #else
-        shaders = nvn_shader_cache_open("/app0/shaders", &status);
+        char shader_dir[512];
+        snprintf(shader_dir, sizeof shader_dir, "%s/shaders", pokopia_game_dir);
+        shaders = nvn_shader_cache_open(shader_dir, &status);
         if (!shaders && status == NVN_SHADER_CACHE_MISSING)
             shaders = nvn_shader_cache_open("/data/pokopia/shaders", &status);
 #endif
@@ -5797,7 +5790,11 @@ static bool init_fsp(ServiceSession *slot)
     /* R96: a self-contained package (the Windows builder's folder, exFAT or
      * .ffpkg export) carries the game data at /app0/romfs; a title copied
      * without it reads the shared copy in /data/pokopia/romfs. */
-    const char *root = access("/app0/romfs/LI_C0_R.IDX", R_OK) == 0 ? "/app0/romfs" : "/data/pokopia/romfs";
+    static char package_romfs[512];
+    snprintf(package_romfs, sizeof package_romfs, "%s/romfs", pokopia_game_dir);
+    char package_index[600];
+    snprintf(package_index, sizeof package_index, "%s/LI_C0_R.IDX", package_romfs);
+    const char *root = access(package_index, R_OK) == 0 ? package_romfs : "/data/pokopia/romfs";
 #endif
     hzn_fsp_init(&shared->service.fsp, root, write_guest, clone_fsp, shared);
     hzn_fsp_set_read_log(&shared->service.fsp, probe_log);
@@ -6789,9 +6786,9 @@ void call_indirect(Ctx *context, uint64_t address)
     if (pokopia_boot_dispatch(context, address))
         return;
 #endif
-    for (size_t i = 0; i < sizeof functions / sizeof functions[0]; ++i) {
-        if (functions[i].address == address) {
-            functions[i].function(context);
+    for (size_t i = 0; i < pokopia_game->rtld_function_count; ++i) {
+        if (pokopia_game->rtld_functions[i].address == address) {
+            pokopia_game->rtld_functions[i].function(context);
             return;
         }
     }
@@ -6977,7 +6974,9 @@ void guest_trap(const char *what, uint64_t address)
 static int load_module(const Module *module, void *mapping)
 {
     char path[256];
-    int length = snprintf(path, sizeof path, "%s/%s.bin", POKOPIA_LOADER_ASSET_DIR, module->name);
+    int length = POKOPIA_LOADER_ASSET_DIR
+                     ? snprintf(path, sizeof path, "%s/%s.bin", POKOPIA_LOADER_ASSET_DIR, module->name)
+                     : snprintf(path, sizeof path, "%s/modules/%s.bin", pokopia_game_dir, module->name);
     if (length < 0 || (size_t)length >= sizeof path)
         return 0;
 
@@ -6987,10 +6986,22 @@ static int load_module(const Module *module, void *mapping)
 #else
     FILE *input = fopen(path, "rb");
 #endif
-    if (!input)
+    if (!input) {
+        fprintf(probe_log, "Module image %s: cannot open (errno %d)\n", path, errno);
         return 0;
-    int complete = fread(mapping, 1, module->image_size, input) == module->image_size &&
-                   fgetc(input) == EOF && !ferror(input);
+    }
+    /* The file must be exactly the image: compare its length rather than reading
+     * past the end (fgetc at EOF sets the error flag on /data/homebrew mounts). */
+    int64_t file_length = -1;
+    if (fseeko(input, 0, SEEK_END) == 0)
+        file_length = (int64_t)ftello(input);
+    size_t got = 0;
+    if (file_length == (int64_t)module->image_size && fseeko(input, 0, SEEK_SET) == 0)
+        got = fread(mapping, 1, module->image_size, input);
+    int complete = file_length == (int64_t)module->image_size && got == module->image_size;
+    if (!complete)
+        fprintf(probe_log, "Module image %s: %" PRId64 " bytes on disk, read %zu, expected %zu\n", path,
+                file_length, got, module->image_size);
     fclose(input);
     return complete;
 }
@@ -7048,7 +7059,7 @@ static int enter_rtld(void)
 {
     switch (setjmp(boundary)) {
     case 0:
-        f_7700000000(&cpu);
+        pokopia_game->rtld_entry(&cpu);
         stop("RTLD returned", cpu.fn);
         return 1;
     case 1:
@@ -7191,7 +7202,12 @@ int pokopia_guest_probe(FILE *log)
     int status = 1;
     enum { STACK_SIZE = 0x100000 };
 #ifdef POKOPIA_BOOT_PROBE
-    _Static_assert(STACK_SIZE == POKOPIA_BOOT_STACK_SIZE, "guest stack map size");
+    /* The stack map is sized for the game's NPDM main stack (game module metadata). */
+    if (STACK_SIZE != POKOPIA_BOOT_STACK_SIZE) {
+        fprintf(probe_log, "FAIL game main stack %#" PRIx64 " does not match the runtime's %#x\n",
+                (uint64_t)POKOPIA_BOOT_STACK_SIZE, (unsigned)STACK_SIZE);
+        return 1;
+    }
     bool host_ready = false;
     worker_stack_seeded = worker_started = worker_waiting = worker_failed = false;
     applet_focus_pending = true;
@@ -7215,7 +7231,7 @@ int pokopia_guest_probe(FILE *log)
     memset(worker_tls_used, 0, sizeof worker_tls_used);
     memset(protected_code, 0, sizeof protected_code);
     uint64_t mapped_bytes = STACK_SIZE + 2 * POKOPIA_BOOT_TLS_SIZE + HZN_STACK_ALIAS_BYTES;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i)
+    for (size_t i = 0; i < module_count; ++i)
         mapped_bytes += modules[i].memory_size;
     if (!pokopia_boot_init(probe_log, mapped_bytes))
         return 1;
@@ -7248,7 +7264,7 @@ int pokopia_guest_probe(FILE *log)
 #endif
     cpu.ex_addr = UINT64_MAX;
 
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < module_count; ++i) {
         const Module *module = &modules[i];
         void *mapping = map_module(module->base, module->memory_size);
         if (!mapping) {

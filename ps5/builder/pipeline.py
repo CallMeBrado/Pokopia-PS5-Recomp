@@ -5,7 +5,7 @@
 Run by PokopiaPS5Builder.exe with the bundled Python, or by hand:
 
     python -I pipeline.py --dump <dump folder> --out <output folder>
-                          [--formats folder,exfat,ffpkg,ftp] [--ps5-ip host[:port]] [--icon icon0.png] [--jobs N] [--keep]
+                          [--formats folder,exfat,ffpkg,ftp,store] [--ps5-ip host[:port]] [--icon icon0.png] [--jobs N] [--keep]
 
 The dump folder holds base/ and updates/655360/, as Pokopia PC 0.1.1 expects: updates/655360/exefs
 (decrypted NSOs) and updates/655360/romfs. Nothing of the game ships with the builder; every
@@ -22,6 +22,9 @@ Steps (each one is resumable: a step counts once its marker is in <out>/work/don
   build     winbuild.py: compile, link, sign
   title     <out>/PPSA94010: eboot.bin, sce_sys, sce_module, modules, shaders, romfs
   export    the folder, an exFAT image and/or a UFS2 .ffpkg (both for ShadowMountPlus)
+  store     the game package for RecompStore (<out>/PokopiaGamePackage): the game as a module the
+            store-installed runtime (PPSA94011) loads, with modules, shaders and romfs. The player
+            picks this folder in RecompStore > Pokopia > Your game files.
 
 Lines on stdout for the app: @progress <step> <done> <total> <text>  |  @log <text>  |  @error <text>
 |  @done <path>. A file <out>/work/cancel stops the build (exit 2); running it again continues.
@@ -254,8 +257,10 @@ class Builder:
         self.out = Path(a.out).resolve()
         self.work = Path(a.work).resolve() if a.work else self.out / "work"
         self.formats = [f for f in a.formats.split(",") if f]
-        if not self.formats or set(self.formats) - {"folder", "exfat", "ffpkg", "ftp"}:
-            raise Fail("Choose at least one valid export format: folder, exfat, ffpkg or ftp.")
+        if not self.formats or set(self.formats) - {"folder", "exfat", "ffpkg", "ftp", "store"}:
+            raise Fail("Choose at least one valid export format: folder, exfat, ffpkg, ftp or store.")
+        # store alone needs no full title (no runtime build, no 15 GiB title folder)
+        self.full_title = bool(set(self.formats) - {"store"})
         self.ftp_endpoint = ftp_endpoint(a.ps5_ip) if "ftp" in self.formats else None
         self.icon = Path(a.icon).resolve() if a.icon else None
         self.jobs = max(1, a.jobs)
@@ -531,8 +536,14 @@ class Builder:
 
     # --- build --------------------------------------------------------------------------------
     def build(self):
-        if self.is_done("build"):
-            return
+        if self.full_title and not self.is_done("build"):
+            self.winbuild([], "Building eboot.bin", "build")
+            self.mark("build")
+        if "store" in self.formats and not self.is_done("package"):
+            self.winbuild(["--only", "package"], "Building the RecompStore game package", "store")
+            self.mark("package")
+
+    def winbuild(self, extra, what, step):
         t = self.toolchain
         config = {
             "zig": str(self.zig), "recomp_include": str(self.release_recomp / "include"), "sdk": str(t / "sdk"),
@@ -558,9 +569,10 @@ class Builder:
                 progress("build", done, total, f"Compiling {label}: {done} of {total}")
             elif text.endswith(" linking"):
                 progress("build", 0, 1, "Linking eboot.bin")
-        self.runner.run(self.python() + [self.src / "ps5/build/winbuild.py", "--config", cfg, "--jobs", self.jobs],
-                        "Building eboot.bin", env=self.env, on_line=line)
-        self.mark("build")
+            elif text.endswith(" linking game module"):
+                progress(step, 0, 1, "Linking the game module")
+        self.runner.run(self.python() + [self.src / "ps5/build/winbuild.py", "--config", cfg, "--jobs", self.jobs]
+                        + extra, what, env=self.env, on_line=line)
 
     def icon_path(self):
         if self.icon and self.icon.is_file():
@@ -601,6 +613,37 @@ class Builder:
             progress("title", done >> 20, max(total >> 20, 1), f"Copying the game data: {done >> 20} of {total >> 20} MiB")
         self.mark("title")
         return folder
+
+    def store_package(self):
+        """<out>/PokopiaGamePackage from winbuild (pokopia-game.json + <package-id>/ with the module, modules
+        and shaders), plus the game's romfs. Hard links where the dump is on the same NTFS volume."""
+        root = self.out / "PokopiaGamePackage"
+        packages = [p for p in root.glob("*") if (p / "pokopia-game.elf").is_file()] if root.is_dir() else []
+        if len(packages) != 1 or not (root / "pokopia-game.json").is_file():
+            (self.done_dir / "package").unlink(missing_ok=True)
+            raise Fail(f"{root} is incomplete; run the build again.")
+        package = packages[0]
+        romfs = package / "romfs"
+        if (romfs / "LI_C0_R.IDX").is_file() and self.is_done("store"):
+            return root
+        shutil.rmtree(romfs, ignore_errors=True)
+        files = sorted(p for p in self.romfs.rglob("*") if p.is_file())
+        total = sum(p.stat().st_size for p in files)
+        done = 0
+        for p in files:
+            self.runner.check()
+            dest = romfs / p.relative_to(self.romfs)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(p, dest)
+            except OSError:
+                shutil.copyfile(p, dest)
+            done += p.stat().st_size
+            progress("store", done >> 20, max(total >> 20, 1), f"Adding the game data: {done >> 20} of {total >> 20} MiB")
+        self.mark("store")
+        say("log", f"RecompStore game package: {root}. Copy this folder to a USB drive (or the PS5) and pick it in "
+                   "RecompStore > Pokopia > Your game files.")
+        return root
 
     def export_exfat(self, folder):
         sys.path.insert(0, str(HERE))
@@ -775,8 +818,13 @@ class Builder:
         self.generate()
         self.shaders()
         self.build()
-        folder = self.title()
         outputs = []
+        if "store" in self.formats:
+            outputs.append(self.store_package())
+        if not self.full_title:
+            self.finish(t0, outputs)
+            return
+        folder = self.title()
         if "exfat" in self.formats:
             outputs.append(self.export_exfat(folder))
         if "ffpkg" in self.formats:
@@ -795,10 +843,13 @@ class Builder:
             shutil.rmtree(folder, ignore_errors=True)
             for step in ("build", "title"):
                 (self.done_dir / step).unlink(missing_ok=True)
+        self.finish(t0, outputs)
+
+    def finish(self, t0, outputs):
         if not self.keep:
             for d in ("lift", "build", "zig-cache"):
                 shutil.rmtree(self.work / d, ignore_errors=True)
-            for step in ("lift", "build"):
+            for step in ("lift", "build", "package"):
                 (self.done_dir / step).unlink(missing_ok=True)
         say("log", f"Finished in {(time.time() - t0) / 60:.0f} minutes")
         for path in outputs:

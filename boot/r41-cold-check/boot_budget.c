@@ -27,27 +27,37 @@
 #endif
 #endif
 
-extern const NxModule nxmod_sdk;
-extern const uint32_t nxmod_sdk_abi;
-#ifdef POKOPIA_BOOT_GAME
-extern const NxModule nxmod_main, nxmod_subsdk0;
-extern const uint32_t nxmod_main_abi, nxmod_subsdk0_abi;
-#endif
 
 typedef struct {
     const NxModule *module;
     const uint32_t *abi;
 } BootModule;
 
-static const BootModule modules[] = {
+/* The recompiled modules, from the game module (ps5/game-api). The order is the
+ * guest's load order: main, sdk, subsdk0. */
 #ifdef POKOPIA_BOOT_GAME
-    { &nxmod_main, &nxmod_main_abi },
+#define BOOT_MODULE_COUNT 3u
+#else
+#define BOOT_MODULE_COUNT 1u
 #endif
-    { &nxmod_sdk, &nxmod_sdk_abi },
+static const BootModule *boot_modules(void)
+{
+    static BootModule table[BOOT_MODULE_COUNT];
+    static bool ready;
+    if (!ready) {
+        size_t n = 0;
 #ifdef POKOPIA_BOOT_GAME
-    { &nxmod_subsdk0, &nxmod_subsdk0_abi },
+        table[n++] = (BootModule){ pokopia_game->module_main, pokopia_game->abi_main };
 #endif
-};
+        table[n++] = (BootModule){ pokopia_game->module_sdk, pokopia_game->abi_sdk };
+#ifdef POKOPIA_BOOT_GAME
+        table[n++] = (BootModule){ pokopia_game->module_subsdk0, pokopia_game->abi_subsdk0 };
+#endif
+        ready = true;
+    }
+    return table;
+}
+#define modules (boot_modules())
 typedef struct {
     const DynSym *symbol;
     size_t order;
@@ -126,7 +136,7 @@ static int compare_exports(const void *a, const void *b)
 static bool index_exports(void)
 {
     size_t capacity = 0;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         size_t count = (size_t)modules[i].module->nsyms;
         if (count > SIZE_MAX / sizeof *exports - capacity)
             return false;
@@ -136,7 +146,7 @@ static bool index_exports(void)
     if (!index)
         return false;
     size_t count = 0;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         const NxModule *module = modules[i].module;
         for (int j = 0; j < module->nsyms; ++j) {
             const DynSym *symbol = &module->syms[j];
@@ -246,7 +256,7 @@ bool pokopia_boot_init(FILE *log, uint64_t mapped_bytes)
     }
 
     uint64_t last = 0;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         const NxModule *module = modules[i].module;
         if (*modules[i].abi != NXRECOMP_ABI_VERSION || module->base < last ||
             module->text_end <= module->base || module->nfns <= 0 || module->nsyms <= 0) {
@@ -442,7 +452,7 @@ PokopiaBootEntry pokopia_boot_lookup(uint64_t address)
     if (hit && hit->addr == address)
         return hit->fn;
 #endif
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         const NxModule *module = modules[i].module;
         if (address < module->base || address >= module->text_end)
             continue;
@@ -479,7 +489,7 @@ bool pokopia_boot_dispatch(Ctx *cpu, uint64_t address)
 uint64_t pokopia_boot_import(uint32_t id, const char **name)
 {
     *name = NULL;
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         const NxModule *module = modules[i].module;
         if (module->index != NX_IMPORT_MODULE(id) || NX_IMPORT_SYM(id) >= (uint32_t)module->nsyms)
             continue;
@@ -504,7 +514,7 @@ uint64_t pokopia_boot_import(uint32_t id, const char **name)
             return exports[low].symbol->value;
         return 0;
     }
-    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i) {
+    for (size_t i = 0; i < BOOT_MODULE_COUNT; ++i) {
         const NxModule *module = modules[i].module;
         for (int symbol = 0; symbol < module->nsyms; ++symbol) {
             const DynSym *export = &module->syms[symbol];

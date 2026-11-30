@@ -52,5 +52,9 @@ gpu-probe/deps/
 !ps5/probe/param.json
 ps5/dist/
 !ps5/title/param.json
+!ps5/title/param-store.json
+!ps5/title/store/
+!ps5/title/store/*.png
+!.github/workflows/*.yml
 ps5/logs/
 ps5/ctl/*.elf

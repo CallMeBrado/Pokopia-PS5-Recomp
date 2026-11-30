@@ -10,7 +10,7 @@ keep_going=false
 [[ ${1:-} == --keep-going ]] && keep_going=true
 
 c_sources=(
-   boot/r41-cold-check/loader_native.c cpu-probe/generated/rtld_7700000000.c
+   boot/r41-cold-check/loader_native.c
    horizon/get_info.c horizon/entropy.c horizon/sm.c horizon/lm.c horizon/cmif.c horizon/applet.c
    horizon/aoc.c horizon/pctl.c horizon/time_service.c horizon/readonly_page.c horizon/live_shared.c
    horizon/heap.c horizon/transfer_memory.c horizon/stack_map.c horizon/heap_stack_alias.c

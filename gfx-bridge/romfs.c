@@ -15,12 +15,17 @@
 #define tell_file ftello
 #endif
 
-typedef struct {
-    uint64_t offset, bytes;
-    const char *path;
-} RomfsExtent;
+#include "../ps5/game-api/pokopia_game_api.h"
 
-#include "generated/romfs-layout.inc"
+/* The RomFS index is generated from the player's dump and lives in the game module. */
+typedef PokopiaGameRomfsFile RomfsExtent;
+#define ROMFS_FILE_COUNT (pokopia_game->romfs_file_count)
+#define romfs_table_start (pokopia_game->romfs_table_start)
+#define romfs_header (pokopia_game->romfs_header)
+#define romfs_tables (pokopia_game->romfs_tables)
+#define romfs_files (pokopia_game->romfs_files)
+#define romfs_header_size (pokopia_game->romfs_header_size)
+#define romfs_tables_size (pokopia_game->romfs_tables_size)
 
 static FILE *open_file(const char *root, const char *relative)
 {
@@ -51,7 +56,7 @@ static FILE *open_file(const char *root, const char *relative)
 
 uint64_t hzn_romfs_size(void)
 {
-    return romfs_table_start + sizeof romfs_tables;
+    return romfs_table_start + romfs_tables_size;
 }
 
 static bool verify_error(FILE *log, const char *path, const char *operation, int error)
@@ -114,9 +119,9 @@ bool hzn_romfs_read_payload(const char *root, uint64_t offset, void *destination
     while (offset < end) {
         const uint8_t *metadata = NULL;
         uint64_t stop = end;
-        if (offset < sizeof romfs_header) {
-            if (stop > sizeof romfs_header)
-                stop = sizeof romfs_header;
+        if (offset < romfs_header_size) {
+            if (stop > romfs_header_size)
+                stop = romfs_header_size;
             metadata = romfs_header + offset;
         } else if (offset >= romfs_table_start) {
             metadata = romfs_tables + (offset - romfs_table_start);

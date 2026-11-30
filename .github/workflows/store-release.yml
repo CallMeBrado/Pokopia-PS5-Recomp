@@ -1,0 +1,72 @@
+# The RecompStore release of the Pokopia PS5 runtime (title PPSA94011): no game code or data.
+# A store-v* tag publishes PPSA94011.zip; RecompStore installs the newest release that has it.
+# Pull requests and manual runs build it and run the guard, without publishing.
+name: Pokopia PS5 RecompStore runtime
+
+on:
+  push:
+    tags: ["store-v*"]
+  pull_request:
+    paths: ["ps5/game-api/**", "ps5/build/**", "ps5/title/**", "boot/**", "gfx-bridge/**", "horizon/**",
+            "gpu-present/**", "toolchain/main.c", ".github/workflows/store-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  store-runtime:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Store art
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ps5/title/store/icon0.png)) {
+            throw "ps5/title/store/icon0.png (512x512, our own art) is required for the store title."
+          }
+
+      - name: Fetch the pinned toolchain
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download builder-standalone-v1.0.0 --pattern PokopiaPS5Builder.exe --dir build/seed
+          if ($LASTEXITCODE -ne 0) { throw "The initial standalone builder release is required to restore the pinned toolchain." }
+          $sha = python -c "import runpy; print(runpy.run_path('ps5/builder/make-release.py')['TOOLCHAIN_SHA256'])"
+          ./ps5/builder/standalone/extract-toolchain.ps1 -Launcher build/seed/PokopiaPS5Builder.exe -Out build/toolchain-1.zip -Sha256 $sha
+
+      - name: Cache the pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: build/store-cache
+          key: store-downloads-${{ hashFiles('ps5/builder/pipeline.py') }}
+
+      - name: Build PPSA94011.zip (with the no-game guard)
+        shell: pwsh
+        run: |
+          python ps5/build/make-store-release.py --toolchain build/toolchain-1.zip `
+            --icon ps5/title/store/icon0.png --cache build/store-cache --work build/store-work --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPSA94011
+          path: |
+            dist/PPSA94011.zip
+            dist/SHA256SUMS
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/store-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag dist/PPSA94011.zip dist/SHA256SUMS `
+            --title "Pokopia PS5 for RecompStore $($tag.Substring(7))" `
+            --notes "Runtime only. Add your own game package, built with the Pokopia PS5 Builder, in RecompStore > Pokopia > Your game files."

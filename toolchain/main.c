@@ -8,6 +8,9 @@
 #ifdef POKOPIA_GUEST_PROBE
 int pokopia_guest_probe(FILE *log);
 #endif
+#ifdef POKOPIA_GAME_MODULE
+#include "../ps5/game-api/pokopia_game_api.h"
+#endif
 
 #define STRINGIFY_INNER(value) #value
 #define STRINGIFY(value) STRINGIFY_INNER(value)
@@ -67,6 +70,16 @@ int main(void)
     }
 
     int result = 0;
+#ifdef POKOPIA_GAME_MODULE
+    /* Split title: the game comes from the player's game package in /app0/game.
+     * Without a usable one, say why and stay open (no silent exit). */
+    if (!pokopia_game_boot(log)) {
+        if (log != NULL)
+            fclose(log);
+        for (;;)
+            sceKernelUsleep(1000000);
+    }
+#endif
 #ifdef POKOPIA_GUEST_PROBE
     result = pokopia_guest_probe(log);
 #endif
