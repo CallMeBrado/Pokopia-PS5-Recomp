@@ -1,11 +1,11 @@
 # The RecompStore release of the Pokopia PS5 runtime (title PPSA94011): no game code or data.
-# A store-v* tag publishes PPSA94011.zip; RecompStore installs the newest release that has it.
+# Releases come from release.yml (v* tags), which runs this workflow and builder.yml and
+# publishes both side by side; RecompStore installs the newest release that has PPSA94011.zip.
 # Pull requests and manual runs build it and run the guard, without publishing.
 name: Pokopia PS5 RecompStore runtime
 
 on:
-  push:
-    tags: ["store-v*"]
+  workflow_call:
   pull_request:
     paths: ["ps5/game-api/**", "ps5/build/**", "ps5/title/**", "boot/**", "gfx-bridge/**", "horizon/**",
             "gpu-present/**", "toolchain/main.c", ".github/workflows/store-release.yml"]
@@ -59,14 +59,3 @@ jobs:
           path: |
             dist/PPSA94011.zip
             dist/SHA256SUMS
-
-      - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/store-v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          gh release create $tag dist/PPSA94011.zip dist/SHA256SUMS `
-            --title "Pokopia PS5 for RecompStore $($tag.Substring(7))" `
-            --notes "Runtime only. Add your own game package, built with the Pokopia PS5 Builder, in RecompStore > Pokopia > Your game files."

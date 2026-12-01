@@ -1,0 +1,58 @@
+# One release, two ways to play: a v* tag (e.g. v1.1.0) builds the Pokopia PS5 Builder and the
+# RecompStore runtime, then publishes both side by side with one SHA256SUMS:
+#   PokopiaPS5Builder.exe  build the whole title yourself from your dump (or the store's game package)
+#   PPSA94011.zip          the runtime RecompStore installs (no game code or data)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  builder:
+    uses: ./.github/workflows/builder.yml
+
+  store:
+    uses: ./.github/workflows/store-release.yml
+
+  publish:
+    needs: [builder, store]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PokopiaPS5Builder
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: PPSA94011
+          path: dist
+
+      - name: Checksums
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum PokopiaPS5Builder.exe PPSA94011.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Pokopia PS5, two ways to install. Both need your own dump of Pokopia 2.0.1 (update 655360);
+          no game files are included in this release.
+
+          **RecompStore:** install "Pokopia (PS5)" from RecompStore (it uses PPSA94011.zip from this
+          release). Then run PokopiaPS5Builder.exe, tick "Game package for RecompStore", copy the
+          PokopiaGamePackage folder to a USB drive, and pick it in RecompStore > Pokopia (PS5) >
+          Your game files.
+
+          **Do it yourself:** run PokopiaPS5Builder.exe, pick your dump and an output folder, and choose
+          a folder, exFAT, UFS2 .ffpkg, or FTP upload to your PS5 (title PPSA94010).
+          EOF
+          gh release create "${{ github.ref_name }}" dist/PokopiaPS5Builder.exe dist/PPSA94011.zip dist/SHA256SUMS \
+            --repo "${{ github.repository }}" --title "Pokopia PS5 ${{ github.ref_name }}" --notes-file notes.md
