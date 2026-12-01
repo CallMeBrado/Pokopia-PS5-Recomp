@@ -50,6 +50,25 @@ def log(*parts):
     print(*parts, flush=True)
 
 
+def annotate(title, text):
+    """On GitHub Actions, also report a failure as an error annotation (readable without signing in)."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        body = text[-3500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::error title={title}::{body}", flush=True)
+
+
+def run_logged(cmd, env):
+    """Run, echo the output, and on failure raise with its last lines (for the annotation)."""
+    tail = []
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace") as p:
+        for line in p.stdout:
+            print(line, end="", flush=True)
+            tail = (tail + [line.rstrip()])[-60:]
+    if p.returncode:
+        raise SystemExit(f"winbuild.py failed (exit {p.returncode}):\n" + "\n".join(tail))
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -177,8 +196,8 @@ def main():
     cfg = work / "winbuild.json"
     cfg.write_text(json.dumps(config, indent=1), encoding="utf-8")
     env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(work / "zig-cache"), ZIG_LOCAL_CACHE_DIR=str(work / "zig-cache"))
-    subprocess.run([sys.executable, str(src / "ps5/build/winbuild.py"), "--config", str(cfg), "--jobs", str(a.jobs),
-                    "--only", "store-runtime"], check=True, env=env)
+    run_logged([sys.executable, str(src / "ps5/build/winbuild.py"), "--config", str(cfg), "--jobs", str(a.jobs),
+                "--only", "store-runtime"], env)
 
     title = work / "out" / TITLE_ID
     guard(src, work / "build", title)
@@ -195,4 +214,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            annotate("store release", str(e.code))
+        raise
+    except Exception as e:
+        import traceback
+        annotate("store release", f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
+        raise
