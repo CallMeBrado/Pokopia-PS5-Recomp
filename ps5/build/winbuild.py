@@ -147,11 +147,16 @@ class Build:
                       "-femulated-tls", "-fdenormal-fp-math=ieee"]
 
     # --- helpers -----------------------------------------------------------------
-    def run(self, args, what):
-        result = subprocess.run(args, capture_output=True, text=True, errors="replace")
-        if result.returncode:
-            raise Fail(f"{what} failed:\n{(result.stdout + result.stderr)[-4000:]}")
-        return result
+    def run(self, args, what, attempts=1):
+        for attempt in range(1, attempts + 1):
+            result = subprocess.run(args, capture_output=True, text=True, errors="replace")
+            if not result.returncode:
+                return result
+            code = result.returncode & 0xFFFFFFFF
+            output = (result.stdout + result.stderr)[-4000:]
+            if attempt < attempts:
+                log(f"{what} failed (exit {code:#x}), trying again ({attempt} of {attempts})")
+        raise Fail(f"{what} failed (exit {code:#x}):\n{output}")
 
     def compile_all(self, units, label):
         """units: list of (source, object, flags). Skips objects newer than their source."""
@@ -326,7 +331,8 @@ class Build:
         self.run([tool, "link", "--in", str(self.work / "pokopia.elf"), "--out", str(self.work / "eboot.elf"),
                   "--stub-dir", str(sdk / "target/lib"), "--stub", str(self.work / "stubs/libSceAgc.so"),
                   "--stub", str(self.work / "stubs/libSceAgcDriver.so"), "--module-sdk", "0x02000009",
-                  "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"], "module conversion")
+                  "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"], "module conversion",
+                 attempts=3)  # it sometimes crashes silently on GitHub's runners; the retry passes
 
     def title(self):
         c = self.cfg
