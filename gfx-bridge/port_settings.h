@@ -20,9 +20,14 @@ typedef struct {
     unsigned frame_cap; /* 60, 30, or 0: uncapped (up to the display's refresh, 120 Hz where it runs at 120) */
     unsigned upscaler;  /* FSR 1 or bilinear */
     unsigned sharpness; /* FSR sharpening, 0 (soft) to 4 (sharpest) */
+    unsigned render_height; /* the game's internal render height: 720, 900, 1080 (native) or 1440
+                             * (experimental); read at boot, so a change applies after a restart */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;
+/* The render height this run actually uses (set at boot). */
+extern unsigned pokopia_render_height_running;
+bool pokopia_settings_render_height_valid(unsigned height);
 /* Advanced whenever the prompts or confirm setting changes: the textures
  * carrying button glyphs are uploaded again with the matching patch. */
 extern atomic_uint pokopia_glyph_generation;

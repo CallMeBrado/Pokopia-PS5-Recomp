@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "osk.h"
 #include "osk_font.h"
+#include <stdio.h>
 
 #include <string.h>
 
@@ -486,6 +487,16 @@ static void menu_change(PokopiaMenu *menu, int step)
         v->sharpness = (unsigned)level;
         break;
     }
+    case POKOPIA_MENU_RESOLUTION: {
+        /* 720 -> 900 -> 1080 -> 1440 -> 720 (Left goes the other way) */
+        static const unsigned heights[] = {720, 900, 1080, 1440};
+        unsigned at = 2;
+        for (unsigned i = 0; i < 4; ++i)
+            if (heights[i] == v->render_height)
+                at = i;
+        v->render_height = heights[(at + (step < 0 ? 3u : 1u)) % 4];
+        break;
+    }
     default:
         break;
     }
@@ -553,6 +564,11 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         (void)size;
         return names[v->sharpness < POKOPIA_SHARPNESS_LEVELS ? v->sharpness : 3];
     }
+    case POKOPIA_MENU_RESOLUTION:
+        if (v->render_height == 1440)
+            return "1440p (exp.)";
+        snprintf(buffer, size, "%up%s", v->render_height, v->render_height == 1080 ? " native" : "");
+        return buffer;
     default:
         return "";
     }
@@ -570,14 +586,17 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     const int border = (int)(6 * s) + 1, head = (int)(150 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
     draw_text(&c, (int)(60 * s), (int)(100 * s), "Port settings", 0.9f * s, white);
-    const char *const hint = "PS5 port only - the game's own settings are unchanged";
+    /* A render resolution change takes effect on the next start: say so while it differs. */
+    const bool restart = menu->values.render_height != pokopia_render_height_running;
+    const char *const hint = restart ? "Render resolution applies after restarting the game"
+                                     : "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,
-              (Color){190, 200, 240});
+              restart ? (Color){255, 214, 120} : (Color){190, 200, 240});
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
-        "FSR sharpness", "Close",
+        "FSR sharpness", "Render resolution", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);

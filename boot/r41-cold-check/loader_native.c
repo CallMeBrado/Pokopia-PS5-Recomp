@@ -4210,7 +4210,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1300 / 1600;
+        const uint32_t menu_h = menu_w * 1420 / 1600; /* nine rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);

@@ -8,14 +8,22 @@
 PokopiaSettings pokopia_settings = {
     .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
     .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
+    .render_height = 1080,
 };
 atomic_uint pokopia_glyph_generation;
+unsigned pokopia_render_height_running = 1080;
+
+bool pokopia_settings_render_height_valid(unsigned height)
+{
+    return height == 720 || height == 900 || height == 1080 || height == 1440;
+}
 
 void pokopia_settings_defaults(PokopiaSettings *settings)
 {
     *settings = (PokopiaSettings){
         .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
         .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
+        .render_height = 1080,
     };
 }
 
@@ -45,6 +53,8 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
             settings->upscaler = value;
         else if (!strcmp(key, "sharpness") && value < POKOPIA_SHARPNESS_LEVELS)
             settings->sharpness = value;
+        else if (!strcmp(key, "render_height") && pokopia_settings_render_height_valid(value))
+            settings->render_height = value;
     }
     fclose(file);
 }
@@ -62,9 +72,11 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "# prompts: 0 PlayStation, 1 Nintendo; confirm: 0 Circle, 1 Cross\n"
             "prompts = %u\nconfirm = %u\n"
             "# frame_cap: 60, 30 or 0 (uncapped); upscaler: 0 FSR 1, 1 bilinear; sharpness: 0-4\n"
-            "frame_cap = %u\nupscaler = %u\nsharpness = %u\n",
+            "frame_cap = %u\nupscaler = %u\nsharpness = %u\n"
+            "# render_height: 720, 900, 1080 or 1440 (experimental); applies after a restart\n"
+            "render_height = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
-            settings->upscaler, settings->sharpness);
+            settings->upscaler, settings->sharpness, settings->render_height);
     const bool ok = fclose(file) == 0;
     return ok && rename(temp, path) == 0;
 }

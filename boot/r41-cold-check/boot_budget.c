@@ -71,6 +71,12 @@ static const uint64_t guest_tick_hz = 31250000;
 static uint64_t host_tick_hz;
 
 #ifdef POKOPIA_GFX
+#include "../../gfx-bridge/port_settings.h"
+#ifdef _WIN32
+#define PORT_SETTINGS_FILE "port-settings.ini"
+#else
+#define PORT_SETTINGS_FILE "/data/pokopia/port-settings.ini"
+#endif
 static uint32_t render_height = POKOPIA_RENDER_NATIVE_HEIGHT;
 
 static uint32_t parse_render_height(const char *setting)
@@ -86,6 +92,8 @@ static uint32_t parse_render_height(const char *setting)
         return 900;
     if (size == 4 && memcmp(setting, "1080", 4) == 0)
         return POKOPIA_RENDER_NATIVE_HEIGHT;
+    if (size == 4 && memcmp(setting, "1440", 4) == 0)
+        return 1440;
     return 0;
 }
 
@@ -101,18 +109,29 @@ static void configure_render_height(FILE *log)
     FILE *file = fopen("/data/pokopia/render-resolution.txt", "rb");
     if (file) {
         size_t bytes = fread(input, 1, sizeof input - 1, file);
-        bool complete = feof(file) && !ferror(file) && !memchr(input, 0, bytes);
+        /* Not feof/ferror: on PS5 /data mounts reading to the end sets the error flag. */
+        bool complete = bytes < sizeof input - 1 && !memchr(input, 0, bytes);
         fclose(file);
         input[bytes] = 0;
         setting = complete ? input : "";
     }
 #endif
-    uint32_t height = setting ? parse_render_height(setting) : POKOPIA_RENDER_NATIVE_HEIGHT;
+    /* render-resolution.txt (or the Windows variable) overrides; otherwise the
+     * port menu's choice in port-settings.ini, read before the game starts. */
+    uint32_t height;
+    if (setting) {
+        height = parse_render_height(setting);
+    } else {
+        PokopiaSettings settings;
+        pokopia_settings_load(&settings, PORT_SETTINGS_FILE);
+        height = settings.render_height;
+    }
     if (!height) {
         fputs("Invalid render resolution setting. Using 1080.\n", log);
         height = POKOPIA_RENDER_NATIVE_HEIGHT;
     }
     render_height = height;
+    pokopia_render_height_running = height;
     fprintf(log, "Pokopia internal render extent %ux%u\n", height * 16 / 9, height);
 }
 

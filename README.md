@@ -19,6 +19,7 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 - **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
   during supported Pokémon conversations. Text entry uses an on-screen keyboard.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
+- **Render resolution** of 720p, 900p, 1080p (the game's native size) or an experimental 1440p.
 - **Standalone Windows builder** with automatic home-screen icon selection, a built-in fallback, and
   a custom image option. Export a folder, an exFAT image, a UFS2 image, or upload directly to the PS5 over FTP.
 
@@ -84,8 +85,9 @@ Saves are stored separately at `/data/pokopia/save-r40`. Back up that directory 
 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
-for confirm, adjust the frame limit and upscaler, and toggle the FPS and debug overlays. The port
-saves these options at `/data/pokopia/port-settings.ini`.
+for confirm, adjust the frame limit and upscaler, pick the render resolution, and toggle the FPS and
+debug overlays. A new render resolution applies the next time the game starts. The port saves these
+options at `/data/pokopia/port-settings.ini`.
 
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
 

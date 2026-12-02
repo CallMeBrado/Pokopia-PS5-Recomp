@@ -5,6 +5,7 @@
 #include "vk_flush.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -1516,6 +1517,27 @@ static NvnFrontReplyKind set_patch_size(NvnReplay *replay, const uint64_t x[32])
 
 static VkRect2D clear_area(const Recording *recording, const NvnFrontTextureConfig *config);
 
+/* Render resolution: a private copy of a vertex uniform buffer with its first
+ * vec4 replaced (screen constants); one per uniform slot and thread, reused. */
+static void patched_uniform(PokopiaGenericUniform *uniform, unsigned slot, const float first[4])
+{
+    static _Thread_local uint8_t *copies[POKOPIA_GENERIC_UNIFORMS];
+    static _Thread_local size_t copy_bytes[POKOPIA_GENERIC_UNIFORMS];
+    const size_t bytes = uniform->data.bytes;
+    if (slot >= POKOPIA_GENERIC_UNIFORMS || bytes > 64 * 1024)
+        return;
+    if (bytes > copy_bytes[slot]) {
+        uint8_t *grown = realloc(copies[slot], bytes);
+        if (!grown)
+            return;
+        copies[slot] = grown;
+        copy_bytes[slot] = bytes;
+    }
+    memcpy(copies[slot], uniform->data.data, bytes);
+    memcpy(copies[slot], first, 4 * sizeof(float));
+    uniform->data.data = copies[slot];
+}
+
 static NvnFrontReplyKind record_clear(NvnReplay *replay, const uint64_t x[32])
 {
     Recording *recording = *find_recording(replay, x[0]);
@@ -2691,6 +2713,7 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
     if (!config->draw_generic)
         GENERIC_SKIP(NULL);
     PokopiaGenericDraw draw = {0};
+    bool vertex_uniform[POKOPIA_GENERIC_UNIFORMS] = {0};
     NvnFrontTextureInfo attachment;
     /* R63: a target released or re-created since recording skips the draw
      * instead of stopping the game. */
@@ -2762,6 +2785,7 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
                     const PokopiaLiveDrawSpan span = draw_span(config, device, record->uniforms[stage][cb - 3]);
                     if (!span.data)
                         GENERIC_SKIP("general draw: uniform buffer not bound");
+                    vertex_uniform[draw.uniform_count] = stage == NVN_SHADER_VERTEX;
                     draw.uniforms[draw.uniform_count++] = (PokopiaGenericUniform){item->binding, span};
                 }
                 continue;
@@ -2819,6 +2843,7 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
                     const PokopiaLiveDrawSpan span = draw_span(config, device, record->uniforms[stage][cb - 3]);
                     if (!span.data)
                         GENERIC_SKIP("general draw: uniform buffer not bound");
+                    vertex_uniform[draw.uniform_count] = stage == NVN_SHADER_VERTEX;
                     draw.uniforms[draw.uniform_count++] = (PokopiaGenericUniform){binding, span};
                 }
             } else if (length > 3 && !strncmp(token, "tex", 3)) {
@@ -2898,6 +2923,37 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
     draw.index_type = record->index_size == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
     draw.viewport = state->viewport;
     draw.scissor = state->scissor;
+    /* Render resolution: the SSAO apply pass (821538a4398f85a7/90107dd3342336c6)
+     * places its quad, given in target pixels, with screen constants made for
+     * 1920x1080 (2/w, -2/h, -1, 1 in its first vertex constants) while it draws
+     * a render-size target: at 1440p the quad grew 1.33x and spread the AO
+     * mask's player cut-out over the floor as a dark copy of the player, with
+     * doubled edges elsewhere. Such constants on a draw whose viewport covers a
+     * whole target of another size take that size (none change at 1080p). */
+    float screen_constants[POKOPIA_GENERIC_UNIFORMS][4];
+    {
+        const PokopiaVkTexture *sized = draw.target ? draw.target : draw.depth_target;
+        const float vw = draw.viewport.width;
+        const float vh = draw.viewport.height < 0 ? -draw.viewport.height : draw.viewport.height;
+        const bool full = sized && draw.viewport.x == 0 && vw == (float)sized->extent.width &&
+                          vh == (float)sized->extent.height && (vw != 1920.0f || vh != 1080.0f);
+        for (uint32_t u = 0; full && u < draw.uniform_count; ++u) {
+            const float *f = draw.uniforms[u].data.data;
+            if (!vertex_uniform[u] || !f || draw.uniforms[u].data.bytes < sizeof screen_constants[u])
+                continue;
+            if (fabsf(f[0] - 2.0f / 1920.0f) > 1e-7f || fabsf(f[1] + 2.0f / 1080.0f) > 1e-7f || f[2] != -1.0f ||
+                f[3] != 1.0f)
+                continue;
+            screen_constants[u][0] = 2.0f / vw;
+            screen_constants[u][1] = -2.0f / vh;
+            screen_constants[u][2] = -1.0f;
+            screen_constants[u][3] = 1.0f;
+            if (draw.uniforms[u].data.bytes == sizeof screen_constants[u])
+                draw.uniforms[u].data.data = screen_constants[u];
+            else
+                patched_uniform(&draw.uniforms[u], u, screen_constants[u]);
+        }
+    }
     draw.cull_mode = (VkCullModeFlags)(record->cull & 3); /* NVN Face NONE/FRONT/BACK/FRONT_AND_BACK */
     draw.front_face = state->front_face;
     draw.color_write_mask = state->color_write_mask;
