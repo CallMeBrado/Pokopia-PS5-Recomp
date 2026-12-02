@@ -27,6 +27,12 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 
 ## Install and run
 
+**From RecompStore:** install **Pokopia (PS5)** from RecompStore; it contains no game files. Then run
+the builder from the latest release with your dump (see the requirements below), tick **Game package
+for RecompStore**, copy the `PokopiaGamePackage` folder to a USB drive, and pick it in RecompStore >
+Pokopia (PS5) > Your game files. Store updates keep it. To build the whole title yourself instead,
+follow the steps below.
+
 ### 1. Check the requirements
 
 - **Windows 10 or 11, 64-bit.** Allow about 45 GB of free space for temporary files on an NTFS drive,

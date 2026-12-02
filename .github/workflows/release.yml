@@ -24,7 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: ps5/builder/pipeline.py
+          sparse-checkout: |
+            ps5/builder/pipeline.py
+            ps5/build/release-notes.sh
+            docs/releases/
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
@@ -57,25 +60,17 @@ jobs:
           echo "builder=$builder" >> "$GITHUB_OUTPUT"
           echo "store=$store" >> "$GITHUB_OUTPUT"
 
+      # The notes are the version's patch notes (docs/releases/<tag>.md), which RecompStore shows
+      # as the listing's "What's new", plus one line on what you need (ps5/build/release-notes.sh).
+      # release-notes.yml re-syncs them when those files change.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          game="${{ steps.names.outputs.game }}"
           builder="${{ steps.names.outputs.builder }}"
           store="${{ steps.names.outputs.store }}"
-          cat > notes.md <<EOF
-          Pokopia PS5, two ways to install. Both need your own dump of Pokopia ${game}
-          (update 655360); no game files are included in this release.
-
-          **RecompStore:** install "Pokopia (PS5)" from RecompStore (it uses ${store}
-          from this release). Then run ${builder}, tick "Game package for RecompStore", copy
-          the PokopiaGamePackage folder to a USB drive, and pick it in RecompStore > Pokopia (PS5) >
-          Your game files.
-
-          **Do it yourself:** run ${builder}, pick your dump and an output folder, and choose a
-          folder, exFAT, UFS2 .ffpkg, or FTP upload to your PS5 (title PPSA94010).
-          EOF
+          sh ps5/build/release-notes.sh "${{ github.ref_name }}" > notes.md
+          cat notes.md
           # Re-running a tag replaces its release (e.g. to rename the files).
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             gh release delete "${{ github.ref_name }}" --repo "${{ github.repository }}" --yes

@@ -1,0 +1,42 @@
+# Keep published release notes in step with docs/releases/<tag>.md (RecompStore shows them as the
+# listing's "What's new"). Runs when those files change on main, or by hand; it only edits the
+# notes of releases that already exist and never touches their files.
+name: Release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/releases/*.md"
+      - "ps5/build/release-notes.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ps5/builder/pipeline.py
+            ps5/build/release-notes.sh
+            docs/releases/
+          sparse-checkout-cone-mode: false
+      - name: Update the notes of published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in docs/releases/v*.md; do
+            [ -f "$file" ] || continue
+            tag=$(basename "$file" .md)
+            if ! gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+              echo "$tag: no release yet, skipped"
+              continue
+            fi
+            sh ps5/build/release-notes.sh "$tag" > notes.md
+            gh release edit "$tag" --repo "${{ github.repository }}" --notes-file notes.md
+            echo "$tag: notes updated"
+          done
