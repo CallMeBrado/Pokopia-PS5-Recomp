@@ -6,7 +6,7 @@ The store installs this zip; each player adds their own game package, made from 
 by the Pokopia PS5 Builder ("Game package for RecompStore"), which the runtime loads at boot
 (ps5/game-api). This script needs no dump and runs on a clean checkout (GitHub Actions):
 
-    python ps5/build/make-store-release.py --toolchain toolchain-1.zip --icon icon0.png --out dist
+    python ps5/build/make-store-release.py --toolchain toolchain-2.zip --icon icon0.png --out dist
         [--cache cache] [--work work] [--jobs N]
 
 Inputs, all public and pinned: the builder's toolchain pack (--toolchain, a folder or the ZIP), and

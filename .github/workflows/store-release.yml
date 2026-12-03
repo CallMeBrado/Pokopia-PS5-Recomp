@@ -36,10 +36,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download builder-standalone-v1.0.0 --pattern PokopiaPS5Builder.exe --dir build/seed
-          if ($LASTEXITCODE -ne 0) { throw "The initial standalone builder release is required to restore the pinned toolchain." }
+          # Toolchain 2: toolchain 1 with ps5-native-tool.exe rebuilt for baseline x86-64 (toolchain 1's
+          # used AVX-512 and crashed, 0xc000001d, on runners without it). Pinned by SHA-256.
+          gh release download toolchain-2 --pattern toolchain-2.zip --dir build
+          if ($LASTEXITCODE -ne 0) { throw "The toolchain-2 release (toolchain-2.zip) is required." }
           $sha = python -c "import runpy; print(runpy.run_path('ps5/builder/make-release.py')['TOOLCHAIN_SHA256'])"
-          ./ps5/builder/standalone/extract-toolchain.ps1 -Launcher build/seed/PokopiaPS5Builder.exe -Out build/toolchain-1.zip -Sha256 $sha
+          if ((Get-FileHash build/toolchain-2.zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "toolchain-2.zip does not match the pinned SHA-256" }
 
       - name: Cache the pinned downloads
         uses: actions/cache@v4
@@ -50,7 +52,7 @@ jobs:
       - name: Build PPSA94011.zip (with the no-game guard)
         shell: pwsh
         run: |
-          python ps5/build/make-store-release.py --toolchain build/toolchain-1.zip `
+          python ps5/build/make-store-release.py --toolchain build/toolchain-2.zip `
             --icon ps5/title/store/icon0.png --cache build/store-cache --work build/store-work --out dist
 
       - uses: actions/upload-artifact@v4

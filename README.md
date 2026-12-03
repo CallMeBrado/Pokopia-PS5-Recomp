@@ -4,8 +4,8 @@ Unofficial, fan-made PS5 port of Pokémon Pokopia, built on the static recompila
 [Pokopia Recomp](https://github.com/drakolordx7/pokopia-recomp). The Windows builder creates a PS5
 homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 
-[Download PokopiaPS5Builder.exe](https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/latest/download/PokopiaPS5Builder.exe)
-· [Latest release and notes](https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/latest)
+[Download the latest release](https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/latest): the builder is
+`PokopiaPS5Builder-<version>.exe`, and the release notes list what changed.
 
 ![Pokopia title screen on PS5 with the PlayStation Edition banner and Cross button prompt](docs/screenshots/title-screen.webp)
 
@@ -67,7 +67,7 @@ Pokopia dump/
 
 ### 2. Run the Windows builder
 
-1. Download `PokopiaPS5Builder.exe` and double-click it. The standalone EXE unpacks its supporting
+1. Download `PokopiaPS5Builder-<version>.exe` from the latest release and double-click it. It unpacks its supporting
    files the first time you open it.
 2. Select your **Pokopia dump** and a **Local output folder**. Choose an NTFS location under
    **Temporary files** if you want the build to use a different drive.

@@ -335,8 +335,7 @@ class Build:
         self.run([tool, "link", "--in", str(self.work / "pokopia.elf"), "--out", str(self.work / "eboot.elf"),
                   "--stub-dir", str(sdk / "target/lib"), "--stub", str(self.work / "stubs/libSceAgc.so"),
                   "--stub", str(self.work / "stubs/libSceAgcDriver.so"), "--module-sdk", "0x02000009",
-                  "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"], "module conversion",
-                 attempts=3)  # it sometimes crashes silently on GitHub's runners; the retry passes
+                  "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"], "module conversion")
 
     def title(self):
         c = self.cfg

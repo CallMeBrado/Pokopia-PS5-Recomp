@@ -3,7 +3,7 @@
 """Assemble the Pokopia PS5 Builder release folder and zip.
 
     python make-release.py --app <PokopiaPS5Builder.exe build folder> --out <dist folder>
-                           [--toolchain-zip toolchain-1.zip] [--python-zip python-...-embed-amd64.zip]
+                           [--toolchain-zip toolchain-2.zip] [--python-zip python-...-embed-amd64.zip]
 
 Pass the pinned toolchain ZIP. The release workflow recovers it from the standalone builder.
 Without --python-zip, the script fetches the pinned embedded Python ZIP.
@@ -31,7 +31,9 @@ VERSION = (HERE / "VERSION").read_text(encoding="ascii").strip()
 
 PYTHON = ("https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip",
           "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38")
-TOOLCHAIN_SHA256 = "1a1357e763a6ed6c21a32d33f00cafd7cf08e6a8ed83d723fc1c7801c6447684"
+# toolchain-2.zip (the toolchain-2 release): toolchain 1 with ps5-native-tool.exe rebuilt for baseline x86-64
+# by ps5/build/build-native-tool.cmd; toolchain 1 was 1a1357e7...c6447684.
+TOOLCHAIN_SHA256 = "30cdc3daad163674c748ae04ce9b1f088cc8670ee3c489546ac1d4cb65749811"
 
 BUILDER_FILES = ["pipeline.py", "shader_order.txt", "default-icon0.png"]
 

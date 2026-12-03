@@ -15,6 +15,7 @@
 !*.cmake
 !CMakeLists.txt
 !Makefile
+!/ps5/build/build-native-tool.cmd
 !.gitignore
 
 # Screenshots used by the README
