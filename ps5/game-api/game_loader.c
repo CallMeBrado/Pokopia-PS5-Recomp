@@ -530,6 +530,41 @@ static bool lz4_block(const uint8_t *in, size_t in_size, uint8_t *out, size_t ou
     return op == out_end;
 }
 
+/* Whole NSO files are read into direct memory and released right after, so the title's small
+ * flexible-memory pool (about 330 MB) never has to hold a 29 MB read of main. */
+typedef struct {
+    void *base;
+    size_t span;
+    int64_t physical;
+} Scratch;
+
+static bool scratch_map(Scratch *s, size_t size)
+{
+    s->span = (size + DIRECT_ALIGN - 1) & ~(size_t)(DIRECT_ALIGN - 1);
+    s->base = NULL;
+    s->physical = -1;
+    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), s->span, DIRECT_ALIGN, DIRECT_TYPE_CPU,
+                                      &s->physical))
+        return false;
+    void *address = (void *)(uintptr_t)(GAME_LOAD_HINT + ((uintptr_t)0x800000000)); /* above the guest range */
+    if (sceKernelMapDirectMemory(&address, s->span, PROT_CPU_READ | PROT_CPU_WRITE, 0, s->physical, DIRECT_ALIGN)) {
+        sceKernelReleaseDirectMemory(s->physical, s->span);
+        s->physical = -1;
+        return false;
+    }
+    s->base = address;
+    return true;
+}
+
+static void scratch_unmap(Scratch *s)
+{
+    if (s->base)
+        sceKernelMunmap(s->base, s->span);
+    if (s->physical >= 0)
+        sceKernelReleaseDirectMemory(s->physical, s->span);
+    *s = (Scratch){ .physical = -1 };
+}
+
 /* "<size> <mtime>" of each file already checked, so a boot hashes the NSOs only once. */
 #define EXEFS_CHECKED "/data/pokopia/exefs-checked.txt"
 
@@ -557,11 +592,31 @@ static void exefs_mark_checked(const char *name, const struct stat *st)
     fclose(file);
 }
 
-/* The file is a plain NSO and the exact build: false with the reason otherwise. */
-static bool exefs_file_ok(const char *name, const char *digest, const uint8_t *raw, size_t size,
-                          const struct stat *st, char *why, size_t why_size)
+/* Whole reads by pread: plain descriptors, no stdio. (The SDK's fileno() macro reads the FILE
+ * with FreeBSD's layout while the process has one thread, which is wrong for the PS5 libc: the
+ * check failed with EBADF whenever it ran before any other thread existed.) */
+static bool pread_full(int fd, void *buffer, size_t bytes, uint64_t offset)
 {
-    if (size < 0x100 || memcmp(raw, "NSO0", 4) != 0) {
+    uint8_t *p = buffer;
+    while (bytes) {
+        const ssize_t got = pread(fd, p, bytes, (off_t)offset);
+        if (got <= 0) {
+            if (got < 0 && errno == EINTR)
+                continue;
+            return false;
+        }
+        p += got, bytes -= (size_t)got, offset += (uint64_t)got;
+    }
+    return true;
+}
+
+/* The file is a plain NSO and the exact build: false with the reason otherwise. The hash is read
+ * in small pieces (no large allocation). */
+static bool exefs_file_ok(const char *name, const char *digest, int fd, size_t size, const struct stat *st,
+                          char *why, size_t why_size)
+{
+    uint8_t raw[16];
+    if (size < 0x100 || !pread_full(fd, raw, sizeof raw, 0) || memcmp(raw, "NSO0", 4) != 0) {
         snprintf(why, why_size, "exefs/%s is not an NSO; the exefs must be decrypted", name);
         return false;
     }
@@ -573,10 +628,19 @@ static bool exefs_file_ok(const char *name, const char *digest, const uint8_t *r
     }
     if (exefs_already_checked(name, st))
         return true;
+    static uint8_t chunk[256 * 1024];
     Sha256 sha;
     char hex[65];
     sha256_init(&sha);
-    sha256_update(&sha, raw, size);
+    for (uint64_t at = 0; at < size;) {
+        const size_t want = size - at < sizeof chunk ? (size_t)(size - at) : sizeof chunk;
+        if (!pread_full(fd, chunk, want, at)) {
+            snprintf(why, why_size, "exefs/%s could not be read", name);
+            return false;
+        }
+        sha256_update(&sha, chunk, want);
+        at += want;
+    }
     sha256_hex(&sha, hex);
     if (strcmp(hex, digest) != 0) {
         snprintf(why, why_size, "exefs/%s is not from Pokopia 2.0.1 update 655360", name);
@@ -592,22 +656,17 @@ static bool exefs_verify(const char *dir, char *why, size_t why_size)
     for (size_t i = 0; i < sizeof exefs_files / sizeof exefs_files[0]; ++i) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s", dir, exefs_files[i].name);
-        FILE *file = fopen(path, "rb");
+        const int fd = open(path, O_RDONLY);
         struct stat st;
-        if (!file || fstat(fileno(file), &st) != 0 || st.st_size <= 0 || st.st_size > (1ll << 31)) {
-            snprintf(why, why_size, "exefs/%s is missing or unreadable", exefs_files[i].name);
-            if (file)
-                fclose(file);
+        if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > (1ll << 31)) {
+            snprintf(why, why_size, "exefs/%s is missing or unreadable (error %d)", exefs_files[i].name, errno);
+            if (fd >= 0)
+                close(fd);
             return false;
         }
-        const size_t size = (size_t)st.st_size;
-        uint8_t *raw = malloc(size);
-        const bool read_ok = raw && fread(raw, 1, size, file) == size;
-        fclose(file);
-        const bool ok = read_ok && exefs_file_ok(exefs_files[i].name, exefs_files[i].sha256, raw, size, &st, why, why_size);
-        if (!read_ok)
-            snprintf(why, why_size, "exefs/%s could not be read", exefs_files[i].name);
-        free(raw);
+        const bool ok = exefs_file_ok(exefs_files[i].name, exefs_files[i].sha256, fd, (size_t)st.st_size, &st, why,
+                                      why_size);
+        close(fd);
         if (!ok)
             return false;
     }
@@ -626,29 +685,33 @@ bool pokopia_nso_image(const char *name, void *image, size_t image_size, FILE *l
         fprintf(log, "Module %s: no exefs file for it\n", name);
         return false;
     }
-    FILE *file = fopen(path, "rb");
+    const int fd = open(path, O_RDONLY);
     struct stat st;
-    if (!file || fstat(fileno(file), &st) != 0 || st.st_size < 0x100 || st.st_size > (1ll << 31)) {
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < 0x100 || st.st_size > (1ll << 31)) {
         fprintf(log, "Module %s: cannot read %s (errno %d)\n", name, path, errno);
-        if (file)
-            fclose(file);
+        if (fd >= 0)
+            close(fd);
         return false;
     }
     const size_t size = (size_t)st.st_size;
-    uint8_t *raw = malloc(size);
-    /* Compare the length rather than reading to EOF (fgetc at EOF sets the error flag
-     * on /data/homebrew mounts; loader_native.c load_module). */
-    const bool read_ok = raw && fread(raw, 1, size, file) == size;
-    fclose(file);
-    if (!read_ok) {
-        fprintf(log, "Module %s: short read of %s\n", name, path);
-        free(raw);
+    char why[300];
+    if (!exefs_file_ok(name, digest, fd, size, &st, why, sizeof why)) {
+        fprintf(log, "Module %s: %s\n", name, why);
+        close(fd);
         return false;
     }
+    Scratch scratch;
+    if (!scratch_map(&scratch, size)) {
+        fprintf(log, "Module %s: no memory to read %s\n", name, path);
+        close(fd);
+        return false;
+    }
+    uint8_t *raw = scratch.base;
+    const bool read_ok = pread_full(fd, raw, size, 0);
+    close(fd);
     bool ok = false;
-    char why[300];
-    if (!exefs_file_ok(name, digest, raw, size, &st, why, sizeof why)) {
-        fprintf(log, "Module %s: %s\n", name, why);
+    if (!read_ok) {
+        fprintf(log, "Module %s: short read of %s\n", name, path);
         goto done;
     }
     uint32_t flags;
@@ -677,7 +740,7 @@ bool pokopia_nso_image(const char *name, void *image, size_t image_size, FILE *l
     }
     ok = true;
 done:
-    free(raw);
+    scratch_unmap(&scratch);
     return ok;
 }
 

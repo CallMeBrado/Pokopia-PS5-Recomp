@@ -793,6 +793,9 @@ static _Atomic(StatThread *) prof_host_target;
 static atomic_bool prof_raw_pc_only;
 
 
+/* The end of this eboot's code: .eh_frame_hdr follows .text (ps5-pie.ld, ps5-pie-unwind.ld). */
+extern const char __eh_frame_hdr_start[];
+
 /* R68: runs on the sampled thread; records where its host code is. */
 static void prof_host_signal(int signal, siginfo_t *info, void *context)
 {
@@ -819,7 +822,12 @@ static void prof_host_signal(int signal, siginfo_t *info, void *context)
         for (const uint64_t *word = stack; (uint64_t)(word + 1) <= limit && n < 48 &&
                                            word < stack + 0x40000 / sizeof *word; ++word) {
             const uint64_t value = *word;
-            if (value < UINT64_C(0x400010) || value >= UINT64_C(0x11e00000))
+            /* Only addresses inside this eboot's code, which this reads the bytes before.
+             * The old fixed bound (0x11e00000) fit the 300 MB single-title eboot; the
+             * 25 MB store runtime ends far below it, and a stack word in between made
+             * this read unmapped memory inside the signal handler: the process ended
+             * at once (CE-108255-1) when the first-boot shader stall set off a hang dump. */
+            if (value < UINT64_C(0x400010) || value >= (uint64_t)(uintptr_t)__eh_frame_hdr_start)
                 continue;
             const uint8_t *p = (const uint8_t *)value;
             if (p[-5] == 0xe8 || (p[-2] == 0xff && ((p[-1] >> 3) & 7) == 2) ||
@@ -831,10 +839,20 @@ static void prof_host_signal(int signal, siginfo_t *info, void *context)
         atomic_store_explicit(&thread->hang_n, n, memory_order_relaxed);
     }
     if (rip >= UINT64_C(0x800000000) && !atomic_load_explicit(&prof_raw_pc_only, memory_order_relaxed)) {
-        /* R76: in a system library (kernel call stubs): find who called it. */
+        /* R76: in a system library (kernel call stubs): find who called it. Only within the
+         * thread's own recorded stack: game threads also run on small, exactly mapped guest
+         * stacks (4 KiB and up), and 240 words past a stack pointer near their top read
+         * unmapped memory inside this handler, which ended the process at once
+         * (CE-108255-1, first-boot shader stall on the store runtime). */
         const uint64_t *stack = (const uint64_t *)uc->uc_mcontext.mc_rsp;
+        const uint64_t sp = (uint64_t)uc->uc_mcontext.mc_rsp;
+        int words = 0;
+        if (thread->stack_hi && thread->stack_lo <= sp && sp < thread->stack_hi)
+            words = (int)((thread->stack_hi - sp) / sizeof *stack);
+        if (words > 240)
+            words = 240;
         uint64_t caller2 = 0, caller3 = 0;
-        for (int i = 0; i < 240 && !caller3; ++i)
+        for (int i = 0; i < words && !caller3; ++i)
             if (stack[i] >= UINT64_C(0x400000) && stack[i] < UINT64_C(0x20000000)) {
                 if (!caller)
                     caller = stack[i];
@@ -1419,7 +1437,8 @@ static void *prof_main(void *unused)
                 stalled_ticks = 0;
             } else if (++stalled_ticks == 4 || (stalled_ticks > 4 && stalled_ticks % 60 == 4 && dumps < 5)) {
                 ++dumps;
-                hang_dump(stalled_ticks * (PROF_PERIOD_US * 1000.0) * 1e-6);
+                if (!(pokopia_debug_flags & (1u << 16))) /* bit 16: no signals to game threads */
+                    hang_dump(stalled_ticks * (PROF_PERIOD_US * 1000.0) * 1e-6);
             }
         }
         /* R94: debug flags bit 16 pauses sampling (a SIGUSR2 to a thread in
@@ -4191,7 +4210,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
 #endif
     }
 #if defined(__PROSPERO__)
-    ++pokopia_telemetry_frames;
+    pokopia_telemetry_frame();
 #endif
     if (!fps_disabled && (!fps_shown || sampled)) {
         char text[16];

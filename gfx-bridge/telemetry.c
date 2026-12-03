@@ -44,8 +44,7 @@
 
 enum {
     BEAT_SECONDS = 60,
-    FIRST_BEAT_SECONDS = 20,
-    SHOT_FIRST_SECONDS = 90,   /* after the first frame */
+    SHOT_FIRST_SECONDS = 60,   /* after the reporting thread starts (30 s of frames) */
     SHOT_EVERY_SECONDS = 300,
     LOG_CHUNK = 48 * 1024,     /* log bytes per report */
     LOG_SESSION_CAP = 4 << 20, /* log bytes per run */
@@ -424,7 +423,6 @@ static void send_screenshot(void)
 static void *telemetry_main(void *unused)
 {
     (void)unused;
-    wait_ms(FIRST_BEAT_SECONDS * 1000u);
     load_install_id();
     load_server();
     time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0;
@@ -454,11 +452,28 @@ static void *telemetry_main(void *unused)
     return NULL;
 }
 
-void pokopia_telemetry_start(const char *path)
+void pokopia_telemetry_set_log(const char *path)
 {
     snprintf(log_path, sizeof log_path, "%s", path ? path : "");
-    random_hex(session_id);
     started = time(NULL);
+}
+
+enum { START_AFTER_FRAMES_SECONDS = 30 };
+
+void pokopia_telemetry_frame(void)
+{
+    static time_t first_frame;
+    static int thread_started;
+    ++pokopia_telemetry_frames;
+    if (thread_started)
+        return;
+    const time_t now = time(NULL);
+    if (!first_frame)
+        first_frame = now;
+    if (now - first_frame < START_AFTER_FRAMES_SECONDS)
+        return;
+    thread_started = 1;
+    random_hex(session_id);
     pthread_t thread;
     if (pthread_create(&thread, NULL, telemetry_main, NULL) == 0)
         pthread_detach(thread);
@@ -473,7 +488,7 @@ void pokopia_telemetry_final(int closing)
 {
     static unsigned char tail[FINAL_TAIL];
     static char json[FINAL_TAIL * 6 + 2048];
-    if (!reporting || !server_ip || !install_id[0])
+    if (!reporting || !server_ip || !install_id[0] || !session_id[0])
         return;
     size_t tail_size = 0;
     if (!closing) {

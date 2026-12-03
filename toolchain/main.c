@@ -41,8 +41,9 @@ int main(void)
     if (log == NULL)
         fprintf(stderr, "Could not open %s (%s)\n", log_path, strerror(errno));
 #ifdef __PROSPERO__
-    /* Anonymous reports, unless turned off in Port settings (docs/TELEMETRY.md). */
-    pokopia_telemetry_start(log_path);
+    /* Anonymous reports, unless turned off in Port settings (docs/TELEMETRY.md); the
+     * reporting thread itself starts later, from the present loop. */
+    pokopia_telemetry_set_log(log_path);
 #endif
 
 #if defined(POKOPIA_ORBIS_MEMORY_TRACE) && defined(POKOPIA_GAME_BOOT)

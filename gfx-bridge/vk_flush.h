@@ -57,9 +57,12 @@ enum { POKOPIA_DEBUG_SAMPLE_NVNS = 1u << 18, POKOPIA_DEBUG_SAMPLE_DRAWS = 1u << 
 /* R94: bit 15 turns off per-call NVN timing. POKOPIA_DEBUG_DEFAULTS apply when
  * there is no debug/flags file: the switches measured faster on the PS5 (bit 9
  * non-blocking sync polls, 15, 18-19 sampled timing, 20 quiet acquire log, 21
- * direct draw replay, 22 last-pipeline cache, 24 texture descriptor reuse). */
+ * direct draw replay, 22 last-pipeline cache, 24 texture descriptor reuse), and
+ * bit 16: no profiler. Its SIGUSR2 to game threads every millisecond, and the hang
+ * dump's, ended the process during the first-boot shader stall in about one start
+ * in five (CE-108255-1); a debug/flags file without bit 16 turns both back on. */
 enum { POKOPIA_DEBUG_NO_NVN_TIMING = 1u << 15 };
-#define POKOPIA_DEBUG_DEFAULTS     ((1u << 9) | (1u << 15) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 24))
+#define POKOPIA_DEBUG_DEFAULTS     ((1u << 9) | (1u << 15) | (1u << 16) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 24))
 
 /* Sample once per group with a varying offset to cover repeated draw patterns. */
 static inline bool pokopia_timing_sample(uint64_t iteration)

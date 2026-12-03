@@ -11,10 +11,15 @@
 extern "C" {
 #endif
 
-/* Start the reporting thread. log_path is this run's log file (toolchain/main.c). */
-void pokopia_telemetry_start(const char *log_path);
+/* Remember this run's log file (toolchain/main.c). Starts nothing: start-up stays as it was
+ * before the reports existed (no extra thread while the game boots and builds its shaders). */
+void pokopia_telemetry_set_log(const char *log_path);
 
-/* Updated by the present loop: frames shown so far and the last one-second FPS sample. */
+/* Called by the present loop for every frame shown; the reporting thread starts once frames
+ * have been shown for 30 seconds, well after the game's start-up burst of thread creation. */
+void pokopia_telemetry_frame(void);
+
+/* Frames shown so far and the last one-second FPS sample (set by the present loop). */
 extern volatile uint64_t pokopia_telemetry_frames;
 extern volatile double pokopia_telemetry_fps;
 
