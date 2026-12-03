@@ -245,6 +245,10 @@ static void apply_port_settings(const PokopiaSettings *values)
 {
     const bool glyphs = values->prompts != pokopia_settings.prompts || values->confirm != pokopia_settings.confirm;
     pokopia_settings = *values;
+    if (values->render_height != pokopia_render_height_live && pokopia_settings_render_height_valid(values->render_height)) {
+        pokopia_render_height_live = values->render_height;
+        fprintf(probe_log, "Render resolution %up\n", values->render_height);
+    }
     hzn_hid_ps4_swap_ab = values->confirm == POKOPIA_CONFIRM_CROSS;
     if (glyphs)
         atomic_fetch_add_explicit(&pokopia_glyph_generation, 1, memory_order_relaxed);
@@ -376,6 +380,22 @@ static void update_guest_pad(void)
                         nvn_replay_trace_submits = 30;
                     }
                     fprintf(probe_log, "Frame trace requested\n");
+                }
+                /* debug/height holds a render height to use over the menu's (testing). */
+                {
+                    extern volatile int pokopia_render_height_forced;
+                    snprintf(trace_request, sizeof trace_request, "%s/height", live_capture.mailbox.directory);
+                    FILE *height_file = fopen(trace_request, "r");
+                    int forced = -1;
+                    if (height_file) {
+                        if (fscanf(height_file, "%d", &forced) != 1)
+                            forced = -1;
+                        fclose(height_file);
+                    }
+                    if (forced != pokopia_render_height_forced) {
+                        pokopia_render_height_forced = forced;
+                        fprintf(probe_log, "Render height forced %d\n", forced);
+                    }
                 }
                 /* R96: debug/framecap overrides the port menu's frame cap (30, 60, 0). */
                 snprintf(trace_request, sizeof trace_request, "%s/framecap", live_capture.mailbox.directory);
@@ -2530,6 +2550,39 @@ static uint64_t resolve_sync_thread(void *opaque, uint32_t handle)
 }
 
 #ifdef POKOPIA_GFX
+/* Live render resolution. The targets are created once at start, at the largest choice (1440p,
+ * pokopia_render_height_running); each frame the dynamic-resolution manager's current scene size
+ * (the game's own dynamic resolution) is set to pokopia_render_height_live's share of the largest,
+ * so the port menu's choice applies on the next frame. The game scales its passes' viewports by
+ * current / largest and its post passes sample that part of the targets. debug/height overrides. */
+volatile int pokopia_render_height_forced = -1;
+
+/* The chosen height (the menu's, or debug/height's). */
+static unsigned render_chosen_height(void)
+{
+    const int forced = pokopia_render_height_forced;
+    unsigned live = forced > 0 ? (unsigned)forced : pokopia_render_height_live;
+    const unsigned running = pokopia_render_height_running;
+    if (live < 360 || live > running)
+        live = running;
+    return live;
+}
+
+/* The height drawn. 1080 is drawn as 1082: at exactly 1080 the game's passes sized to the current
+ * scene size (1920x1080) look the same as its passes authored for a whole 1920x1080 frame, which
+ * the viewport fixes stretch to the whole target (the picture came out zoomed 1.33x). */
+static unsigned render_live_height(void)
+{
+    const unsigned live = render_chosen_height();
+    return live == POKOPIA_RENDER_NATIVE_HEIGHT && live < pokopia_render_height_running ? live + 2 : live;
+}
+
+/* A target extent scaled to the drawn share of the largest size, as the current scene size is. */
+static uint32_t render_live_extent(uint32_t extent, unsigned live, unsigned running)
+{
+    return (uint32_t)(((uint64_t)extent * live + running / 2) / running) & ~1u;
+}
+
 /* The verified 655360 lift exposes the KTGL sites from games/pkp/main.sites. */
 static void copy_render_view_sizes(uint64_t address)
 {
@@ -2542,11 +2595,23 @@ static void copy_render_view_sizes(uint64_t address)
     uint8_t *manager = write_guest(NULL, address, (count - 1) * VIEW_STRIDE + CURRENT_LEVEL + 1);
     if (!manager)
         return;
+    const unsigned live = render_live_height(), running = pokopia_render_height_running;
     for (size_t i = 0; i < count; ++i) {
         uint8_t *current = manager + i * VIEW_STRIDE;
-        memcpy(current + CURRENT_SIZE, current + MAX_SIZE, 2 * sizeof(uint32_t));
+        uint32_t size[2];
+        memcpy(size, current + MAX_SIZE, sizeof size);
         current[CURRENT_LEVEL] = current[MAX_LEVEL];
+        if (live < running) {
+            size[0] = render_live_extent(size[0], live, running);
+            size[1] = render_live_extent(size[1], live, running);
+            /* the level nearest below the size (levels: half the largest + 1/60 of it each) */
+            const unsigned level = (unsigned)(((uint64_t)live * 60 / running) > 30 ? ((uint64_t)live * 60 / running) - 30 : 0);
+            if (level < current[MAX_LEVEL])
+                current[CURRENT_LEVEL] = (uint8_t)level;
+        }
+        memcpy(current + CURRENT_SIZE, size, sizeof size);
     }
+    pokopia_render_height_shown = render_chosen_height();
 }
 
 static uint32_t render_level_size(uint32_t level, uint32_t extent, uint32_t native)
@@ -2585,14 +2650,39 @@ static bool render_entry_hook(Ctx *context, uint64_t address)
     }
 }
 
-static bool authored_full_extent(double width, double height, int32_t target_width,
-                                 int32_t target_height, uint32_t render_width, uint32_t render_height)
+/* A rect at the origin authored for a 1920x1080 frame: the game scales its passes' rects by the
+ * current scene size / the largest, from sizes made for 1920x1080. On a target of the render size
+ * such a rect is target * 1920x1080 / render size * share; it should be target * share (share 1:
+ * the whole target). Returns the corrected size in fixed[] when the rect is one of those. */
+static bool authored_extent(double width, double height, int32_t target_width, int32_t target_height,
+                            uint32_t render_width, uint32_t render_height, int32_t fixed[2])
 {
-    if (target_width <= 0 || target_height <= 0 || (width == target_width && height == target_height))
+    if (target_width <= 0 || target_height <= 0)
+        return false;
+    const unsigned live = render_live_height();
+    if (live < render_height) {
+        const uint32_t sw = render_live_extent((uint32_t)target_width, live, render_height);
+        const uint32_t sh = render_live_extent((uint32_t)target_height, live, render_height);
+        const double dw = width - (double)sw * POKOPIA_RENDER_NATIVE_WIDTH / render_width;
+        const double dh = height - (double)sh * POKOPIA_RENDER_NATIVE_HEIGHT / render_height;
+        if (dw >= -1.0 && dw <= 1.0 && dh >= -1.0 && dh <= 1.0) {
+            fixed[0] = (int32_t)sw;
+            fixed[1] = (int32_t)sh;
+            return fixed[0] != width || fixed[1] != height;
+        }
+        /* already the current scene size: keep (the whole-frame test below would stretch it) */
+        if (width == sw && height == sh)
+            return false;
+    }
+    if (width == target_width && height == target_height)
         return false;
     const double dw = width - (double)target_width * POKOPIA_RENDER_NATIVE_WIDTH / render_width;
     const double dh = height - (double)target_height * POKOPIA_RENDER_NATIVE_HEIGHT / render_height;
-    return dw >= -1.0 && dw <= 1.0 && dh >= -1.0 && dh <= 1.0;
+    if (dw < -1.0 || dw > 1.0 || dh < -1.0 || dh > 1.0)
+        return false;
+    fixed[0] = target_width;
+    fixed[1] = target_height;
+    return true;
 }
 
 static void fix_command_viewports(const Ctx *context, uint64_t rect_address, uint32_t count,
@@ -2621,11 +2711,9 @@ static void fix_command_viewports(const Ctx *context, uint64_t rect_address, uin
         uint8_t *viewport = rects + i * VIEWPORT_BYTES;
         int32_t rect[4]; /* width, height, x, y */
         memcpy(rect, viewport, sizeof rect);
-        if (!rect[2] && !rect[3] && authored_full_extent(rect[0], rect[1], target_width, target_height, width, height)) {
-            rect[0] = target_width;
-            rect[1] = target_height;
-            memcpy(viewport, rect, 2 * sizeof(int32_t));
-        }
+        int32_t fixed[2];
+        if (!rect[2] && !rect[3] && authored_extent(rect[0], rect[1], target_width, target_height, width, height, fixed))
+            memcpy(viewport, fixed, sizeof fixed);
     }
 }
 
@@ -2642,10 +2730,11 @@ static void fix_replay_viewports(const Ctx *context, uint32_t width, uint32_t he
     for (uint32_t i = 0; i < count; ++i) {
         float *viewport = viewports[i];
         const int32_t *scissor = scissors[i];
+        int32_t fixed[2];
         if (!viewport[0] && !viewport[1] && !scissor[0] && !scissor[1] &&
-            authored_full_extent(viewport[2], viewport[3], scissor[2], scissor[3], width, height)) {
-            viewport[2] = (float)scissor[2];
-            viewport[3] = (float)scissor[3];
+            authored_extent(viewport[2], viewport[3], scissor[2], scissor[3], width, height, fixed)) {
+            viewport[2] = (float)fixed[0];
+            viewport[3] = (float)fixed[1];
         }
     }
 }
@@ -2658,9 +2747,10 @@ static void fix_terrain_copy(const Ctx *context, uint32_t width, uint32_t height
         return;
     const int32_t source_width = rd16(source + 48), source_height = rd16(source + 50);
     /* The 80x45 destination keeps its size. Correct only the full source rectangle. */
-    if (!rect[0] && !rect[1] && authored_full_extent(rect[2], rect[3], source_width, source_height, width, height)) {
-        rect[2] = source_width;
-        rect[3] = source_height;
+    int32_t fixed[2];
+    if (!rect[0] && !rect[1] && authored_extent(rect[2], rect[3], source_width, source_height, width, height, fixed)) {
+        rect[2] = fixed[0];
+        rect[3] = fixed[1];
     }
 }
 

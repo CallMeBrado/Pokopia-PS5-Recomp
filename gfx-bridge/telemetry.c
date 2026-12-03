@@ -340,7 +340,7 @@ static void describe(char *state, size_t state_size, char *detail, size_t detail
     if (stop_reason)
         snprintf(detail, detail_size, "%.120s", stop_reason);
     else if (frames)
-        snprintf(detail, detail_size, "%.0f fps, %up", pokopia_telemetry_fps, pokopia_render_height_running);
+        snprintf(detail, detail_size, "%.0f fps, %up", pokopia_telemetry_fps, pokopia_render_height_shown);
     else
         detail[0] = '\0';
 }

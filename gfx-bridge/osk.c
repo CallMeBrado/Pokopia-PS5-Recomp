@@ -592,12 +592,9 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     const int border = (int)(6 * s) + 1, head = (int)(150 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
     draw_text(&c, (int)(60 * s), (int)(100 * s), "Port settings", 0.9f * s, white);
-    /* A render resolution change takes effect on the next start: say so while it differs. */
-    const bool restart = menu->values.render_height != pokopia_render_height_running;
-    const char *const hint = restart ? "Render resolution applies after restarting the game"
-                                     : "PS5 port only - the game's own settings are unchanged";
+    const char *const hint = "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,
-              restart ? (Color){255, 214, 120} : (Color){190, 200, 240});
+              (Color){190, 200, 240});
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {

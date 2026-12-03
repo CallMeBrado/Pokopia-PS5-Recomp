@@ -12,6 +12,8 @@ PokopiaSettings pokopia_settings = {
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
+volatile unsigned pokopia_render_height_live = 1080;
+volatile unsigned pokopia_render_height_shown = 1080;
 
 bool pokopia_settings_render_height_valid(unsigned height)
 {
@@ -75,7 +77,7 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "prompts = %u\nconfirm = %u\n"
             "# frame_cap: 60, 30 or 0 (uncapped); upscaler: 0 FSR 1, 1 bilinear; sharpness: 0-4\n"
             "frame_cap = %u\nupscaler = %u\nsharpness = %u\n"
-            "# render_height: 720, 900, 1080, 1296 or 1440 (experimental); applies after a restart\n"
+            "# render_height: 720, 900, 1080, 1296 or 1440 (experimental); applies at once\n"
             "render_height = %u\n"
             "# anonymous_logs: 1 sends anonymous status, logs and screenshots to help fix the port, 0 sends nothing\n"
             "anonymous_logs = %u\n",

@@ -102,8 +102,8 @@ Saves are stored separately at `/data/pokopia/save-r40`. Back up that directory 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
 for confirm, adjust the frame limit and upscaler, pick the render resolution, toggle the FPS and
-debug overlays, and turn anonymous reports on or off. A new render resolution applies the next time
-the game starts. The port saves these options at `/data/pokopia/port-settings.ini`.
+debug overlays, and turn anonymous reports on or off. A new render resolution applies immediately,
+with no restart. The port saves these options at `/data/pokopia/port-settings.ini`.
 
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
 
