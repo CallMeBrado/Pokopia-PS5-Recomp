@@ -92,6 +92,8 @@ static uint32_t parse_render_height(const char *setting)
         return 900;
     if (size == 4 && memcmp(setting, "1080", 4) == 0)
         return POKOPIA_RENDER_NATIVE_HEIGHT;
+    if (size == 4 && memcmp(setting, "1296", 4) == 0)
+        return 1296;
     if (size == 4 && memcmp(setting, "1440", 4) == 0)
         return 1440;
     return 0;

@@ -488,13 +488,14 @@ static void menu_change(PokopiaMenu *menu, int step)
         break;
     }
     case POKOPIA_MENU_RESOLUTION: {
-        /* 720 -> 900 -> 1080 -> 1440 -> 720 (Left goes the other way) */
-        static const unsigned heights[] = {720, 900, 1080, 1440};
+        /* 720 -> 900 -> 1080 -> 1296 -> 1440 -> 720 (Left goes the other way) */
+        static const unsigned heights[] = {720, 900, 1080, 1296, 1440};
+        enum { CHOICES = sizeof heights / sizeof heights[0] };
         unsigned at = 2;
-        for (unsigned i = 0; i < 4; ++i)
+        for (unsigned i = 0; i < CHOICES; ++i)
             if (heights[i] == v->render_height)
                 at = i;
-        v->render_height = heights[(at + (step < 0 ? 3u : 1u)) % 4];
+        v->render_height = heights[(at + (step < 0 ? CHOICES - 1u : 1u)) % CHOICES];
         break;
     }
     case POKOPIA_MENU_LOGS:

@@ -20,8 +20,9 @@ typedef struct {
     unsigned frame_cap; /* 60, 30, or 0: uncapped (up to the display's refresh, 120 Hz where it runs at 120) */
     unsigned upscaler;  /* FSR 1 or bilinear */
     unsigned sharpness; /* FSR sharpening, 0 (soft) to 4 (sharpest) */
-    unsigned render_height; /* the game's internal render height: 720, 900, 1080 (native) or 1440
-                             * (experimental); read at boot, so a change applies after a restart */
+    unsigned render_height; /* the game's internal render height: 720, 900, 1080 (native), 1296 or 1440
+                             * (experimental); read at boot, so a change applies after a restart. 1296p holds
+                             * 60 fps where 1440p is GPU-limited (55-57 fps outdoors, 2026-12-03) */
     bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
 } PokopiaSettings;
 

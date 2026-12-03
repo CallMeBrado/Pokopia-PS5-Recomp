@@ -15,11 +15,13 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 - **52.6 seconds to the title screen** in the v1.0.1 PS5 test, down from 54.9 seconds on the previous
   build. The update uses native decompression for supported assets.
 - **120 Hz video output** on compatible displays and a selectable **30 FPS, 60 FPS, or Uncapped** frame
-  rate. Some game systems run faster in Uncapped mode because they assume a 60 FPS limit.
+  rate. Some game systems run faster in Uncapped mode because they assume a 60 FPS limit, and in the
+  game world Uncapped is usually slower than the 60 FPS cap, so 60 FPS is the recommended setting.
 - **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
   during supported Pokémon conversations. Text entry uses an on-screen keyboard.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
-- **Render resolution** of 720p, 900p, 1080p (the game's native size) or an experimental 1440p.
+- **Render resolution** of 720p, 900p, 1080p (the game's native size), 1296p or an experimental 1440p.
+  1296p is the sharpest setting that holds 60 FPS outdoors; 1440p runs at about 55 FPS there.
 - **Standalone Windows builder** with automatic home-screen icon selection, a built-in fallback, and
   a custom image option. Export a folder, an exFAT image, a UFS2 image, or upload directly to the PS5 over FTP.
 
