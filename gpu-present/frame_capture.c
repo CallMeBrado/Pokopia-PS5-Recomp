@@ -381,6 +381,45 @@ static bool publish_png(const char *path, const PokopiaFrameCapture *capture)
     return !error;
 }
 
+VkResult pokopia_frame_capture_thumbnail(PokopiaFrameCapture *capture, VkFence fence, unsigned char *rgb,
+                                         uint32_t width, uint32_t height)
+{
+    if (!capture || !capture->recorded || !fence || !rgb || !width || !height ||
+        width > capture->extent.width || height > capture->extent.height)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult result = vkGetFenceStatus(capture->device, fence);
+    if (result != VK_SUCCESS)
+        return result;
+    capture->recorded = false;
+    if (!capture->coherent) {
+        const VkMappedMemoryRange range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = capture->memory,
+            .size = VK_WHOLE_SIZE,
+        };
+        result = vkInvalidateMappedMemoryRanges(capture->device, 1, &range);
+        if (result != VK_SUCCESS)
+            return result;
+    }
+    const unsigned char *frame = capture->mapped;
+    const size_t red = capture->bgra ? 2 : 0, blue = capture->bgra ? 0 : 2;
+    const uint32_t source_w = capture->extent.width, source_h = capture->extent.height;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t y0 = (uint32_t)(((uint64_t)y * 4 + 1) * source_h / (height * 4));
+        const uint32_t y1 = (uint32_t)(((uint64_t)y * 4 + 3) * source_h / (height * 4));
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t x0 = (uint32_t)(((uint64_t)x * 4 + 1) * source_w / (width * 4));
+            const uint32_t x1 = (uint32_t)(((uint64_t)x * 4 + 3) * source_w / (width * 4));
+            const unsigned char *a = frame + ((size_t)y0 * source_w + x0) * 4, *b = frame + ((size_t)y0 * source_w + x1) * 4;
+            const unsigned char *c = frame + ((size_t)y1 * source_w + x0) * 4, *d = frame + ((size_t)y1 * source_w + x1) * 4;
+            unsigned char *out = rgb + ((size_t)y * width + x) * 3;
+            out[0] = (unsigned char)((a[red] + b[red] + c[red] + d[red] + 2) / 4);
+            out[1] = (unsigned char)((a[1] + b[1] + c[1] + d[1] + 2) / 4);
+            out[2] = (unsigned char)((a[blue] + b[blue] + c[blue] + d[blue] + 2) / 4);
+        }
+    }
+    return VK_SUCCESS;
+}
+
 VkResult pokopia_frame_capture_save(PokopiaFrameCapture *capture, VkFence fence, const char *path)
 {
     if (!capture || !capture->recorded || !fence || !path || !*path)

@@ -219,6 +219,10 @@ class Build:
                 "-DPOKOPIA_AUDIO_OUT", "-DPOKOPIA_HWOPUS", "-DPOKOPIA_GAME_BOOT=65"]
         if self.split:
             defs.append("-DPOKOPIA_GAME_MODULE")
+        # The port version in the anonymous reports (gfx-bridge/telemetry.c).
+        version_file = REPO / "ps5/builder/VERSION"
+        if version_file.is_file():
+            defs.append('-DPOKOPIA_PORT_VERSION="%s"' % version_file.read_text(encoding="ascii").strip())
         incs = ["-I", str(REPO / "ps5/compat/include"), "-I", str(c["recomp_include"]), "-I", str(REPO / "loader-probe"),
                 "-I", str(REPO / "horizon"), "-I", str(REPO / "boot"), "-I", str(REPO / "upstream/opus-1.6.1/include"),
                 "-isystem", str(c["radv_include"])]

@@ -14,8 +14,18 @@ The screenshots in the README document the port running on PS5. The repository d
 contain extracted game code, data, art, audio, text, shaders or keys, and none will be
 accepted. The PlayStation button glyphs and the on-screen keyboard are drawn by scripts
 in this repository (`ps5/scripts/gen-ps-glyphs.py`, `ps5/scripts/gen-ps-title.py`,
-`ps5/scripts/gen-osk-font.py`). Playable game builds are not distributed. To use the port,
-you need your own legally obtained copy of the game, which you dump and recompile yourself.
+`ps5/scripts/gen-osk-font.py`).
+
+The RecompStore release (`PPSA94011-<version>.zip`) contains the port's runtime, the game's
+code recompiled for the PS5's CPU and the game's shaders translated for its GPU, as other
+recompilation ports do. It contains none of the game's executables, data, art, audio, text or
+keys. To play, you need your own legally obtained copy of the game: the port runs only with
+your own dump's ExeFS and RomFS, and checks that they are the exact version it supports.
+
+## Anonymous reports
+
+The port sends anonymous diagnostic reports unless you turn them off in Port settings. What they
+contain, how long they are kept and how to turn them off: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
 ## Contact
 

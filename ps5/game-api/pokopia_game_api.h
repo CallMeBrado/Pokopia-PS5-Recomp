@@ -125,6 +125,21 @@ bool pokopia_game_boot(FILE *log);
  * writes a one-line reason to `error`. */
 #include <stdbool.h>
 bool pokopia_game_load(const char *path, char *error, size_t error_size);
+
+/* The game module that ships with the store release (no PC builder needed). It runs
+ * on the player's own dump files, put in POKOPIA_GAME_PACKAGE_ROOT by RecompStore's
+ * "Your game files" slots or by FTP: exefs/ (the update's plain NSOs) and romfs/. */
+#define POKOPIA_PORT_DIR "/app0/port"
+/* Set by pokopia_game_boot when the shipped module is used: the folders holding the
+ * player's exefs (module images come from its NSOs, not modules/*.bin) and romfs.
+ * NULL with a builder-made package. */
+extern const char *pokopia_game_exefs_dir;
+extern const char *pokopia_game_romfs_dir;
+/* Module `name`'s memory image (as loader-probe/prepare.py makes modules/<name>.bin)
+ * from <pokopia_game_exefs_dir>/<name>: checks the file is the exact build the
+ * module was made from, decompresses its segments into `image` (image_size bytes,
+ * zero-filled between segments). false, with the reason in `log`, otherwise. */
+bool pokopia_nso_image(const char *name, void *image, size_t image_size, FILE *log);
 #endif
 
 #ifdef __cplusplus

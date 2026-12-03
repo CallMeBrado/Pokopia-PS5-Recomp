@@ -22,6 +22,7 @@ typedef struct {
     unsigned sharpness; /* FSR sharpening, 0 (soft) to 4 (sharpest) */
     unsigned render_height; /* the game's internal render height: 720, 900, 1080 (native) or 1440
                              * (experimental); read at boot, so a change applies after a restart */
+    bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;

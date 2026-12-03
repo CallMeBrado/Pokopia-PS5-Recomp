@@ -45,6 +45,8 @@ gfx-bridge/romfs.c
 gfx-bridge/romfs.h
 gfx-bridge/shader_cache.c
 gfx-bridge/shader_cache.h
+gfx-bridge/telemetry.c
+gfx-bridge/telemetry.h
 gfx-bridge/texture_upload.c
 gfx-bridge/texture_upload.h
 gfx-bridge/vi_adapter.c
@@ -135,6 +137,7 @@ ps5/build/pack-shaders.py
 ps5/build/patch-lift.py
 ps5/build/prepare-packed-floats.py
 ps5/build/winbuild.py
+ps5/builder/VERSION
 ps5/compat/cold_disabled.c
 ps5/compat/include/orbis/AudioOut.h
 ps5/compat/include/orbis/Pad.h

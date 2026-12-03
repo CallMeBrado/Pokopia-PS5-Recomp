@@ -1,6 +1,6 @@
-# The RecompStore release of the Pokopia PS5 runtime (title PPSA94011): no game code or data.
-# Releases come from release.yml (v* tags), which runs this workflow and builder.yml and
-# publishes both side by side; RecompStore installs the newest release that has PPSA94011.zip.
+# The Pokopia PS5 runtime for RecompStore (title PPSA94011), built here with no game code or data
+# and checked by its guard. release.yml (v* tags) runs it as a check; the store zip itself adds the
+# translated game code and shaders on the maintainer's PC (ps5/build/make-store-game.py).
 # Pull requests and manual runs build it and run the guard, without publishing.
 name: Pokopia PS5 RecompStore runtime
 

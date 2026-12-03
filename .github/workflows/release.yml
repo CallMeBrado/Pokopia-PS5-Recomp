@@ -1,7 +1,10 @@
-# One release, two ways to play: a v* tag (e.g. v1.1.0) builds the Pokopia PS5 Builder and the
-# RecompStore runtime, then publishes both side by side with one SHA256SUMS:
-#   PokopiaPS5Builder-<version>.exe  build the whole title yourself from your dump (or the store's game package)
-#   PPSA94011-<version>.zip          the runtime RecompStore installs (no game code or data)
+# A v* tag (e.g. v1.2.0) builds the Pokopia PS5 Builder and checks that the RecompStore runtime builds
+# and passes its guard, then publishes the builder with its SHA256SUMS:
+#   PokopiaPS5Builder-<version>.exe  build the whole title yourself from your dump
+# The store zip, PPSA94011-<version>.zip, carries the translated game code and the shaders the game
+# uses, which are made from a dump, so it is built on the maintainer's PC with
+# ps5/build/make-store-game.py and added to the release by hand. Until it is, RecompStore keeps
+# offering the previous release (it installs the newest release that has the zip).
 name: Release
 
 on:
@@ -33,15 +36,10 @@ jobs:
         with:
           name: PokopiaPS5Builder
           path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: PPSA94011
-          path: dist
 
-      # File names carry the release version: PPSA94011-1.1.0.zip, PokopiaPS5Builder-1.1.0.exe
-      # (the tag without its "v"). RecompStore finds the zip with the catalog pattern
-      # "PPSA94011-*.zip". The Pokopia version the builder accepts (pipeline.py DUMP_VERSION)
-      # appears only in the release notes, not in any name.
+      # File names carry the release version: PokopiaPS5Builder-1.2.0.exe (the tag without its
+      # "v"). The Pokopia version the builder accepts (pipeline.py DUMP_VERSION) appears only in
+      # the release notes, not in any name.
       - name: Name the files and write checksums
         id: names
         run: |
@@ -49,16 +47,13 @@ jobs:
           version="${{ github.ref_name }}"
           version="${version#v}"
           builder="PokopiaPS5Builder-${version}.exe"
-          store="PPSA94011-${version}.zip"
           cd dist
           mv PokopiaPS5Builder.exe "$builder"
-          mv PPSA94011.zip "$store"
           rm -f SHA256SUMS
-          sha256sum "$builder" "$store" > SHA256SUMS
+          sha256sum "$builder" > SHA256SUMS
           cat SHA256SUMS
           echo "game=$game" >> "$GITHUB_OUTPUT"
           echo "builder=$builder" >> "$GITHUB_OUTPUT"
-          echo "store=$store" >> "$GITHUB_OUTPUT"
 
       # The notes are the version's patch notes (docs/releases/<tag>.md), which RecompStore shows
       # as the listing's "What's new", plus one line on what you need (ps5/build/release-notes.sh).
@@ -68,13 +63,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           builder="${{ steps.names.outputs.builder }}"
-          store="${{ steps.names.outputs.store }}"
           sh ps5/build/release-notes.sh "${{ github.ref_name }}" > notes.md
           cat notes.md
           # Re-running a tag replaces its release (e.g. to rename the files).
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             gh release delete "${{ github.ref_name }}" --repo "${{ github.repository }}" --yes
           fi
-          gh release create "${{ github.ref_name }}" "dist/${builder}" "dist/${store}" dist/SHA256SUMS \
+          gh release create "${{ github.ref_name }}" "dist/${builder}" dist/SHA256SUMS \
             --repo "${{ github.repository }}" --title "Pokopia PS5 ${{ github.ref_name }}" \
             --notes-file notes.md

@@ -1,0 +1,39 @@
+# Anonymous reports
+
+To help find and fix problems, the PS5 port sends anonymous reports to the maintainer's server
+(`logs.callmebrado.xyz`) while you play. It is **on by default**. To turn it off, hold the touchpad
+to open **Port settings** and set **Send anonymous logs** to **Off**. Nothing is sent while it is
+off, starting with the next report. You can also set `anonymous_logs = 0` in
+`/data/pokopia/port-settings.ini` before starting the game.
+
+## What is sent
+
+Regularly while the game runs, once a minute by default (the server can set anywhere from every
+15 seconds to every 15 minutes):
+
+- A random install ID, made on your console the first time and kept in `/data/pokopia/install-id.txt`.
+  It is not linked to your console, account or PSN ID. Delete the file to get a new one.
+- A random ID for this run of the game.
+- The port version (for example 1.2.0) and "PS5".
+- Whether the game is loading or being played, with the frame rate and render resolution.
+- The lines the port added to its log (`/data/pokopia/ps5-game-boot-r65.txt`) since the last report.
+  The log records what the port does: loading steps, settings, graphics and errors. It does not
+  contain your PSN name, account details or network information.
+
+While you play, a small screenshot of the game (at most 480 × 360 pixels), every five minutes by
+default (the server can set every minute to every hour, or none). It
+is copied silently from a frame already on its way to the screen: nothing appears on screen and
+the game does not pause.
+
+If the game crashes or you close it, one last report says so, with the end of the log.
+
+## What is not sent or kept
+
+No console serial, PSN name, account ID, IP address or other network details, saves, or anything
+outside the port's own log. The server stores no IP addresses. Reports, logs and screenshots are
+kept so problems can be compared over time, and only the maintainer can see them. To have yours
+removed, open an issue with the install ID from `/data/pokopia/install-id.txt`.
+
+The reports use plain HTTP, because the port can't use the PS5's TLS library.
+
+The code is in [`gfx-bridge/telemetry.c`](../gfx-bridge/telemetry.c).

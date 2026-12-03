@@ -497,6 +497,9 @@ static void menu_change(PokopiaMenu *menu, int step)
         v->render_height = heights[(at + (step < 0 ? 3u : 1u)) % 4];
         break;
     }
+    case POKOPIA_MENU_LOGS:
+        v->anonymous_logs = !v->anonymous_logs;
+        break;
     default:
         break;
     }
@@ -569,6 +572,8 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
             return "1440p (exp.)";
         snprintf(buffer, size, "%up%s", v->render_height, v->render_height == 1080 ? " native" : "");
         return buffer;
+    case POKOPIA_MENU_LOGS:
+        return v->anonymous_logs ? "On" : "Off";
     default:
         return "";
     }
@@ -596,7 +601,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
-        "FSR sharpness", "Render resolution", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);

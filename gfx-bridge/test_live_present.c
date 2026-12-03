@@ -327,6 +327,12 @@ VkResult pokopia_game_capture_finish(PokopiaGameCapture *capture, const PokopiaP
     return trace.finish;
 }
 
+bool pokopia_game_capture_is_thumbnail(const PokopiaGameCapture *capture)
+{
+    (void)capture;
+    return false;
+}
+
 static void test_overlay(PokopiaPresent *present, PokopiaGameCapture *capture)
 {
     memset(&trace, 0, sizeof trace);

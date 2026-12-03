@@ -451,7 +451,8 @@ static VkResult begin_present(PokopiaLivePresent *live, uint64_t timeout_ns, Pok
 VkResult pokopia_live_present_show_overlay(PokopiaLivePresent *live, uint64_t timeout_ns)
 {
     if (!live || !live->overlay_ready || live->present->frame_open || live->present->fence_pending ||
-        live->present->faulted || (live->capture && live->capture->pending_render_serial))
+        live->present->faulted ||
+        (live->capture && live->capture->pending_render_serial && !pokopia_game_capture_is_thumbnail(live->capture)))
         return VK_NOT_READY;
 
     PokopiaPresentTarget target;
@@ -906,7 +907,9 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
             live->capture->pending_render_serial, VK_SUCCESS);
         if (capture_result)
             *capture_result = completed_shot;
-        if (live->capture->pending_render_serial)
+        /* A debug capture holds the next frame until it is saved; a telemetry thumbnail never
+         * does (it is read whenever its fence has signalled). */
+        if (live->capture->pending_render_serial && !pokopia_game_capture_is_thumbnail(live->capture))
             return completed_shot;
     }
 

@@ -11,6 +11,9 @@ int pokopia_guest_probe(FILE *log);
 #ifdef POKOPIA_GAME_MODULE
 #include "../ps5/game-api/pokopia_game_api.h"
 #endif
+#ifdef __PROSPERO__
+#include "../gfx-bridge/telemetry.h"
+#endif
 
 #define STRINGIFY_INNER(value) #value
 #define STRINGIFY(value) STRINGIFY_INNER(value)
@@ -37,6 +40,10 @@ int main(void)
     FILE *log = fopen(log_path, "w");
     if (log == NULL)
         fprintf(stderr, "Could not open %s (%s)\n", log_path, strerror(errno));
+#ifdef __PROSPERO__
+    /* Anonymous reports, unless turned off in Port settings (docs/TELEMETRY.md). */
+    pokopia_telemetry_start(log_path);
+#endif
 
 #if defined(POKOPIA_ORBIS_MEMORY_TRACE) && defined(POKOPIA_GAME_BOOT)
     const char *mesa_log_path = "/data/pokopia-ps4-mesa-r" STRINGIFY(POKOPIA_GAME_BOOT) ".txt";

@@ -20,6 +20,7 @@
 
 #include <dirent.h>
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdarg.h>
@@ -397,6 +398,322 @@ done:
     return ok;
 }
 
+/* --- module images from the player's exefs ----------------------------------- */
+
+const char *pokopia_game_exefs_dir;
+const char *pokopia_game_romfs_dir;
+
+/* The exact update 655360 files the shipped module was made from (loader-probe/prepare.py). */
+static const struct {
+    const char *name, *sha256;
+} exefs_files[] = {
+    { "main", "8a8ce87b4edfce88c6260da5dd80d6cafc03a761eebc842d7a3476e353a8336f" },
+    { "sdk", "7c12078e9f853f5d77f395155f7308f264fa6e93fadaeba8dca525f4483c09b2" },
+    { "subsdk0", "2e91ffc8b6f036ffd34fdb3c3dc280dec80956308e34ea866167650842c9f3be" },
+    { "rtld", "166d3b75ec5559cd241cbacf03dbf16c267a2cbfc95c33c41ba02d3a03c5616f" },
+};
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t length;
+    uint8_t block[64];
+    size_t used;
+} Sha256;
+
+static const uint32_t sha256_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+    0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+    0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+    0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+    0xc67178f2,
+};
+
+#define ROR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void sha256_block(Sha256 *s, const uint8_t *p)
+{
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i)
+        w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
+    for (int i = 16; i < 64; ++i) {
+        const uint32_t s0 = ROR32(w[i - 15], 7) ^ ROR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = ROR32(w[i - 2], 17) ^ ROR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = s->state[0], b = s->state[1], c = s->state[2], d = s->state[3], e = s->state[4], f = s->state[5],
+             g = s->state[6], h = s->state[7];
+    for (int i = 0; i < 64; ++i) {
+        const uint32_t t1 = h + (ROR32(e, 6) ^ ROR32(e, 11) ^ ROR32(e, 25)) + ((e & f) ^ (~e & g)) + sha256_k[i] + w[i];
+        const uint32_t t2 = (ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        h = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+    }
+    s->state[0] += a, s->state[1] += b, s->state[2] += c, s->state[3] += d;
+    s->state[4] += e, s->state[5] += f, s->state[6] += g, s->state[7] += h;
+}
+
+static void sha256_init(Sha256 *s)
+{
+    static const uint32_t initial[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    memcpy(s->state, initial, sizeof initial);
+    s->length = 0;
+    s->used = 0;
+}
+
+static void sha256_update(Sha256 *s, const uint8_t *p, size_t n)
+{
+    s->length += n;
+    if (s->used) {
+        const size_t take = n < 64 - s->used ? n : 64 - s->used;
+        memcpy(s->block + s->used, p, take);
+        s->used += take, p += take, n -= take;
+        if (s->used < 64)
+            return;
+        sha256_block(s, s->block);
+        s->used = 0;
+    }
+    for (; n >= 64; p += 64, n -= 64)
+        sha256_block(s, p);
+    memcpy(s->block, p, n);
+    s->used = n;
+}
+
+static void sha256_hex(Sha256 *s, char out[65])
+{
+    const uint64_t bits = s->length * 8;
+    uint8_t pad[72] = { 0x80 };
+    const size_t pad_bytes = (s->used < 56 ? 56 : 120) - s->used;
+    for (int i = 0; i < 8; ++i)
+        pad[pad_bytes + i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha256_update(s, pad, pad_bytes + 8);
+    for (int i = 0; i < 32; ++i)
+        snprintf(out + i * 2, 3, "%02x", (unsigned)(s->state[i / 4] >> (24 - 8 * (i % 4))) & 0xff);
+}
+
+/* LZ4 block format. false on any malformed or overlong input. */
+static bool lz4_block(const uint8_t *in, size_t in_size, uint8_t *out, size_t out_size)
+{
+    const uint8_t *ip = in, *const in_end = in + in_size;
+    uint8_t *op = out, *const out_end = out + out_size;
+    while (ip < in_end) {
+        const unsigned token = *ip++;
+        size_t literals = token >> 4;
+        if (literals == 15)
+            for (unsigned byte = 255; byte == 255 && ip < in_end;)
+                literals += byte = *ip++;
+        if (literals > (size_t)(in_end - ip) || literals > (size_t)(out_end - op))
+            return false;
+        memcpy(op, ip, literals);
+        ip += literals, op += literals;
+        if (ip == in_end)
+            break; /* the last sequence has literals only */
+        if (in_end - ip < 2)
+            return false;
+        const size_t offset = ip[0] | (size_t)ip[1] << 8;
+        ip += 2;
+        if (!offset || offset > (size_t)(op - out))
+            return false;
+        size_t match = (token & 15) + 4;
+        if ((token & 15) == 15)
+            for (unsigned byte = 255; byte == 255 && ip < in_end;)
+                match += byte = *ip++;
+        if (match > (size_t)(out_end - op))
+            return false;
+        const uint8_t *from = op - offset;
+        for (size_t i = 0; i < match; ++i) /* may overlap its own output */
+            op[i] = from[i];
+        op += match;
+    }
+    return op == out_end;
+}
+
+/* "<size> <mtime>" of each file already checked, so a boot hashes the NSOs only once. */
+#define EXEFS_CHECKED "/data/pokopia/exefs-checked.txt"
+
+static bool exefs_already_checked(const char *name, const struct stat *st)
+{
+    FILE *file = fopen(EXEFS_CHECKED, "r");
+    if (!file)
+        return false;
+    char line[256], want[256];
+    snprintf(want, sizeof want, "%s %lld %lld\n", name, (long long)st->st_size, (long long)st->st_mtime);
+    bool found = false;
+    while (!found && fgets(line, sizeof line, file))
+        found = !strcmp(line, want);
+    fclose(file);
+    return found;
+}
+
+static void exefs_mark_checked(const char *name, const struct stat *st)
+{
+    mkdir("/data/pokopia", 0777);
+    FILE *file = fopen(EXEFS_CHECKED, "a");
+    if (!file)
+        return;
+    fprintf(file, "%s %lld %lld\n", name, (long long)st->st_size, (long long)st->st_mtime);
+    fclose(file);
+}
+
+/* The file is a plain NSO and the exact build: false with the reason otherwise. */
+static bool exefs_file_ok(const char *name, const char *digest, const uint8_t *raw, size_t size,
+                          const struct stat *st, char *why, size_t why_size)
+{
+    if (size < 0x100 || memcmp(raw, "NSO0", 4) != 0) {
+        snprintf(why, why_size, "exefs/%s is not an NSO; the exefs must be decrypted", name);
+        return false;
+    }
+    uint32_t flags;
+    memcpy(&flags, raw + 0xc, 4);
+    if (flags & 0x80) {
+        snprintf(why, why_size, "exefs/%s is ZBIC-compressed; the exefs needs plain NSOs", name);
+        return false;
+    }
+    if (exefs_already_checked(name, st))
+        return true;
+    Sha256 sha;
+    char hex[65];
+    sha256_init(&sha);
+    sha256_update(&sha, raw, size);
+    sha256_hex(&sha, hex);
+    if (strcmp(hex, digest) != 0) {
+        snprintf(why, why_size, "exefs/%s is not from Pokopia 2.0.1 update 655360", name);
+        return false;
+    }
+    exefs_mark_checked(name, st);
+    return true;
+}
+
+/* Every exefs file the shipped module needs is there and the exact build. */
+static bool exefs_verify(const char *dir, char *why, size_t why_size)
+{
+    for (size_t i = 0; i < sizeof exefs_files / sizeof exefs_files[0]; ++i) {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s", dir, exefs_files[i].name);
+        FILE *file = fopen(path, "rb");
+        struct stat st;
+        if (!file || fstat(fileno(file), &st) != 0 || st.st_size <= 0 || st.st_size > (1ll << 31)) {
+            snprintf(why, why_size, "exefs/%s is missing or unreadable", exefs_files[i].name);
+            if (file)
+                fclose(file);
+            return false;
+        }
+        const size_t size = (size_t)st.st_size;
+        uint8_t *raw = malloc(size);
+        const bool read_ok = raw && fread(raw, 1, size, file) == size;
+        fclose(file);
+        const bool ok = read_ok && exefs_file_ok(exefs_files[i].name, exefs_files[i].sha256, raw, size, &st, why, why_size);
+        if (!read_ok)
+            snprintf(why, why_size, "exefs/%s could not be read", exefs_files[i].name);
+        free(raw);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+bool pokopia_nso_image(const char *name, void *image, size_t image_size, FILE *log)
+{
+    const char *digest = NULL;
+    for (size_t i = 0; i < sizeof exefs_files / sizeof exefs_files[0]; ++i)
+        if (!strcmp(exefs_files[i].name, name))
+            digest = exefs_files[i].sha256;
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", pokopia_game_exefs_dir ? pokopia_game_exefs_dir : "", name);
+    if (!digest || !pokopia_game_exefs_dir) {
+        fprintf(log, "Module %s: no exefs file for it\n", name);
+        return false;
+    }
+    FILE *file = fopen(path, "rb");
+    struct stat st;
+    if (!file || fstat(fileno(file), &st) != 0 || st.st_size < 0x100 || st.st_size > (1ll << 31)) {
+        fprintf(log, "Module %s: cannot read %s (errno %d)\n", name, path, errno);
+        if (file)
+            fclose(file);
+        return false;
+    }
+    const size_t size = (size_t)st.st_size;
+    uint8_t *raw = malloc(size);
+    /* Compare the length rather than reading to EOF (fgetc at EOF sets the error flag
+     * on /data/homebrew mounts; loader_native.c load_module). */
+    const bool read_ok = raw && fread(raw, 1, size, file) == size;
+    fclose(file);
+    if (!read_ok) {
+        fprintf(log, "Module %s: short read of %s\n", name, path);
+        free(raw);
+        return false;
+    }
+    bool ok = false;
+    char why[300];
+    if (!exefs_file_ok(name, digest, raw, size, &st, why, sizeof why)) {
+        fprintf(log, "Module %s: %s\n", name, why);
+        goto done;
+    }
+    uint32_t flags;
+    memcpy(&flags, raw + 0xc, 4);
+    memset(image, 0, image_size);
+    for (unsigned i = 0; i < 3; ++i) {
+        uint32_t header[3], stored;
+        memcpy(header, raw + 0x10 + i * 0x10, sizeof header);
+        memcpy(&stored, raw + 0x60 + i * 4, 4);
+        const uint32_t file_offset = header[0], address = header[1], bytes = header[2];
+        if ((uint64_t)file_offset + stored > size || (uint64_t)address + bytes > image_size) {
+            fprintf(log, "Module %s: segment %u lies outside the file or image\n", name, i);
+            goto done;
+        }
+        uint8_t *dest = (uint8_t *)image + address;
+        if (flags & (1u << i) ? !lz4_block(raw + file_offset, stored, dest, bytes)
+                              : (stored != bytes || !memcpy(dest, raw + file_offset, bytes))) {
+            fprintf(log, "Module %s: segment %u did not decompress to %u bytes\n", name, i, bytes);
+            goto done;
+        }
+        if (i == 2 && (uint64_t)address + bytes != image_size) {
+            fprintf(log, "Module %s: image is %#llx bytes, the game module expects %#zx\n", name,
+                    (unsigned long long)address + bytes, image_size);
+            goto done;
+        }
+    }
+    ok = true;
+done:
+    free(raw);
+    return ok;
+}
+
+/* <root>/<sub> for the first of these places that has <sub>/<marker>: the player may
+ * copy exefs/ and romfs/ themselves, the update folder, or the whole dump. */
+static const char *find_dump_folder(const char *sub, const char *marker)
+{
+    static const char *const prefixes[] = { "", "655360/", "updates/655360/" };
+    char path[600];
+    for (size_t i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s%s/%s", POKOPIA_GAME_PACKAGE_ROOT, prefixes[i], sub, marker);
+        if (access(path, R_OK) == 0) {
+            path[strlen(path) - strlen(marker) - 1] = '\0';
+            return strdup(path);
+        }
+    }
+    /* One folder deeper: a dump copied in under its own name (game/<name>/updates/655360). */
+    DIR *root = opendir(POKOPIA_GAME_PACKAGE_ROOT);
+    const char *found = NULL;
+    if (root) {
+        struct dirent *entry;
+        while (!found && (entry = readdir(root)) != NULL) {
+            if (entry->d_name[0] == '.')
+                continue;
+            snprintf(path, sizeof path, "%s/%s/updates/655360/%s/%s", POKOPIA_GAME_PACKAGE_ROOT, entry->d_name, sub,
+                     marker);
+            if (access(path, R_OK) == 0) {
+                path[strlen(path) - strlen(marker) - 1] = '\0';
+                found = strdup(path);
+            }
+        }
+        closedir(root);
+    }
+    return found;
+}
+
 /* --- choosing the package at boot ------------------------------------------- */
 
 /* The system notification request (the layout homebrew uses with
@@ -451,6 +768,30 @@ bool pokopia_game_boot(FILE *log)
     qsort(names, count, sizeof names[0], newest_first);
 
     bool loaded = false;
+    /* The module shipped with the store release runs on the player's own exefs and romfs. */
+    char port[600];
+    snprintf(port, sizeof port, "%s/%s", POKOPIA_PORT_DIR, POKOPIA_GAME_MODULE_FILE);
+    const bool have_port = access(port, R_OK) == 0;
+    const char *exefs = have_port ? find_dump_folder("exefs", "main") : NULL;
+    const char *romfs = have_port ? find_dump_folder("romfs", "LI_C0_R.IDX") : NULL;
+    if (have_port && log)
+        fprintf(log, "Pokopia: your exefs: %s, romfs: %s\n", exefs ? exefs : "not found", romfs ? romfs : "not found");
+    bool dump_ok = exefs && romfs;
+    if (dump_ok && !(dump_ok = exefs_verify(exefs, error, sizeof error)) && log)
+        fprintf(log, "Pokopia: your exefs can't be used: %s\n", error);
+    if (dump_ok) {
+        if (pokopia_game_load(port, error, sizeof error)) {
+            pokopia_game_dir = POKOPIA_PORT_DIR;
+            pokopia_game_exefs_dir = exefs;
+            pokopia_game_romfs_dir = romfs;
+            loaded = true;
+            if (log)
+                fprintf(log, "Pokopia: shipped game module (game %s, API %u) loaded at %#" PRIxPTR "\n",
+                        pokopia_game->game_version, pokopia_game->api_version, pokopia_game_base);
+        } else if (log) {
+            fprintf(log, "Pokopia: shipped game module skipped: %s\n", error);
+        }
+    }
     for (size_t i = 0; i < count && !loaded; ++i) {
         snprintf(path, sizeof path, "%s/%s/%s", POKOPIA_GAME_PACKAGE_ROOT, names[i], POKOPIA_GAME_MODULE_FILE);
         if (pokopia_game_load(path, error, sizeof error)) {
@@ -471,7 +812,13 @@ bool pokopia_game_boot(FILE *log)
         return true;
 
     char message[700];
-    if (count == 0)
+    if (have_port && count == 0)
+        snprintf(message, sizeof message,
+                 "Pokopia: your game files are not set up (%s).\nAdd your Pokopia 2.0.1 dump's update 655360 exefs and "
+                 "romfs folders in RecompStore > Pokopia > Your game files, or copy both by FTP into "
+                 "/data/homebrew/PPSA94011/game.",
+                 !exefs && !romfs ? "no exefs or romfs" : !exefs ? "no exefs" : !romfs ? "no romfs" : error);
+    else if (count == 0)
         snprintf(message, sizeof message,
                  "Pokopia: your game files are not set up.\nBuild the game package with the Pokopia PS5 Builder "
                  "(game API %u), then add it in RecompStore under Pokopia > Your game files.",

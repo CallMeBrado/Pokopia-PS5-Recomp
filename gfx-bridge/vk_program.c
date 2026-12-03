@@ -377,6 +377,9 @@ void pokopia_vk_program_release_module(const PokopiaVkProgram *program, PokopiaV
 /* R88: called for each shader the translated cache lacks (the loader saves
  * its blocks so it can be translated offline and added to the pack). */
 void (*pokopia_vk_program_missing_hook)(const NvnFrontShaderData *shader, const char *hash);
+/* Called for each shader found in the cache (the loader keeps the list of shaders the
+ * game uses, which picks the shaders a store release ships). */
+void (*pokopia_vk_program_used_hook)(const char *hash);
 
 NvnFrontProgramLinkResult pokopia_vk_program_link(PokopiaVkProgram *program, const NvnShaderCache *cache,
     const NvnFrontShaderData *shaders, size_t count, FILE *log)
@@ -401,6 +404,8 @@ NvnFrontProgramLinkResult pokopia_vk_program_link(PokopiaVkProgram *program, con
             fprintf(log, "NVN shader cache result=%d key=%s stage=%u\n", status, cached.hash, (unsigned)shader->parsed.stage);
         if (status == NVN_SHADER_CACHE_MISSING && pokopia_vk_program_missing_hook)
             pokopia_vk_program_missing_hook(shader, cached.hash);
+        if (status == NVN_SHADER_CACHE_OK && pokopia_vk_program_used_hook)
+            pokopia_vk_program_used_hook(cached.hash);
         if (status != NVN_SHADER_CACHE_OK && status != NVN_SHADER_CACHE_MISSING) {
             nvn_cached_shader_release(&cached);
             goto done;

@@ -31,6 +31,9 @@
 #include <string.h>
 
 #include "../../ps5/game-api/pokopia_game_api.h"
+#if defined(__PROSPERO__)
+#include "../../gfx-bridge/telemetry.h"
+#endif
 #ifdef POKOPIA_BOOT_PROBE
 #include "../../boot/boot.h"
 #include "../../boot/host.h"
@@ -1816,6 +1819,9 @@ static _Noreturn void stop(const char *reason, uint64_t detail)
 #endif
     fprintf(probe_log, "STOP %s detail=%#" PRIx64 " guest-function=%#" PRIx64 " lr=%#" PRIx64 "\n",
             reason, detail, context->fn, context->x[30]);
+#if defined(__PROSPERO__)
+    pokopia_telemetry_stopped(reason);
+#endif
 #ifdef POKOPIA_GFX
     pokopia_vk_ledger_report(probe_log, reason);
 #ifdef POKOPIA_SPARSE_HEAP
@@ -4180,7 +4186,13 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         fps = (double)fps_frames * 1e9 / (double)span_ns;
         fps_window_ns = now_ns;
         fps_frames = 0;
+#if defined(__PROSPERO__)
+        pokopia_telemetry_fps = fps;
+#endif
     }
+#if defined(__PROSPERO__)
+    ++pokopia_telemetry_frames;
+#endif
     if (!fps_disabled && (!fps_shown || sampled)) {
         char text[16];
         if (fps > 0)
@@ -4210,7 +4222,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1420 / 1600; /* nine rows */
+        const uint32_t menu_h = menu_w * 1538 / 1600; /* ten rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -4923,12 +4935,12 @@ static uint64_t replay_enqueue_item(int kind, void *object, const uint64_t *args
  * debug/missing, once each. */
 static void save_missing_shader(const NvnFrontShaderData *shader, const char *hash)
 {
-    static char saved[64][17];
+    static char saved[256][17];
     static unsigned saved_count;
     for (unsigned i = 0; i < saved_count; ++i)
         if (!strcmp(saved[i], hash))
             return;
-    if (saved_count == 64 || !shader->code || !shader->control || strlen(hash) != 16)
+    if (saved_count == 256 || !shader->code || !shader->control || strlen(hash) != 16)
         return;
     snprintf(saved[saved_count++], sizeof saved[0], "%s", hash);
     const uint8_t *control = shader->control;
@@ -4969,6 +4981,35 @@ static void save_missing_shader(const NvnFrontShaderData *shader, const char *ha
     fclose(file);
     fprintf(probe_log, "Saved missing %s shader %s for translation\n", stages[stage], hash);
     fflush(probe_log);
+}
+
+/* Every shader the game links, once each, appended to shaders-used.txt: played on a
+ * console with the full shader pack, it lists the shaders a store release must ship
+ * (ps5/builder/shader_order.txt). */
+static void note_used_shader(const char *hash)
+{
+    enum { SLOTS = 1 << 16 };
+    static uint64_t *seen;
+    static unsigned count;
+    static FILE *file;
+    char *end;
+    const uint64_t key = strtoull(hash, &end, 16);
+    if (strlen(hash) != 16 || *end || !key || count >= SLOTS / 2)
+        return;
+    if (!seen && !(seen = calloc(SLOTS, sizeof *seen)))
+        return;
+    unsigned at = (unsigned)(key * 0x9e3779b97f4a7c15ull >> 48) & (SLOTS - 1);
+    for (; seen[at]; at = (at + 1) & (SLOTS - 1))
+        if (seen[at] == key)
+            return;
+    seen[at] = key;
+    ++count;
+    if (!file)
+        file = fopen("/data/pokopia/shaders-used.txt", "a");
+    if (file) {
+        fprintf(file, "%s\n", hash);
+        fflush(file);
+    }
 }
 
 /* R87: RGBA8 texel buffers standing in for 2D placeholders bound as buffer
@@ -5117,6 +5158,8 @@ static bool dispatch_graphics_inner(Ctx *context, uint64_t address)
             nvn_replay_texel_placeholder = texel_placeholder;
             extern void (*pokopia_vk_program_missing_hook)(const NvnFrontShaderData *, const char *);
             pokopia_vk_program_missing_hook = save_missing_shader;
+            extern void (*pokopia_vk_program_used_hook)(const char *);
+            pokopia_vk_program_used_hook = note_used_shader;
         }
         {
             extern uint64_t pokopia_guest_import_base, pokopia_guest_import_size;
@@ -5795,6 +5838,10 @@ static bool init_fsp(ServiceSession *slot)
     char package_index[600];
     snprintf(package_index, sizeof package_index, "%s/LI_C0_R.IDX", package_romfs);
     const char *root = access(package_index, R_OK) == 0 ? package_romfs : "/data/pokopia/romfs";
+#ifdef POKOPIA_GAME_MODULE
+    if (pokopia_game_romfs_dir) /* the player's own romfs, next to the shipped module */
+        root = pokopia_game_romfs_dir;
+#endif
 #endif
     hzn_fsp_init(&shared->service.fsp, root, write_guest, clone_fsp, shared);
     hzn_fsp_set_read_log(&shared->service.fsp, probe_log);
@@ -6973,6 +7020,11 @@ void guest_trap(const char *what, uint64_t address)
 
 static int load_module(const Module *module, void *mapping)
 {
+#ifdef POKOPIA_GAME_MODULE
+    /* The shipped game module: the image comes straight from the player's NSO. */
+    if (pokopia_game_exefs_dir)
+        return pokopia_nso_image(module->name, mapping, module->image_size, probe_log);
+#endif
     char path[256];
     int length = POKOPIA_LOADER_ASSET_DIR
                      ? snprintf(path, sizeof path, "%s/%s.bin", POKOPIA_LOADER_ASSET_DIR, module->name)
@@ -7129,6 +7181,9 @@ static void fatal_signal(int signal, siginfo_t *info, void *context)
             fsync(fd);
         }
     }
+#if defined(__PROSPERO__)
+    pokopia_telemetry_final(close_request); /* one last anonymous report, if they are on */
+#endif
     _Exit(close_request ? 0 : 128 + signal);
 }
 

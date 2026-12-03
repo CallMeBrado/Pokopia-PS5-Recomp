@@ -20,6 +20,20 @@ typedef struct {
     char path[POKOPIA_DEBUG_PATH_BYTES];
 } PokopiaGameCapture;
 
+/* Silent thumbnails for the anonymous reports (gfx-bridge/telemetry.c): another thread sets
+ * `requested`; the present thread copies the next game frame on the GPU, shrinks it into `rgb`
+ * once that frame's fence has signalled, and sets `ready`. Nothing is drawn, written to disk or
+ * waited for, so the game shows no sign of it and does not stall. */
+enum { POKOPIA_THUMB_MAX_W = 480, POKOPIA_THUMB_MAX_H = 360 };
+typedef struct {
+    volatile int requested, ready;
+    uint32_t width, height;
+    unsigned char rgb[POKOPIA_THUMB_MAX_W * POKOPIA_THUMB_MAX_H * 3];
+} PokopiaThumbnail;
+extern PokopiaThumbnail pokopia_thumbnail;
+/* The pending capture is a thumbnail: the present loop need not wait for it. */
+bool pokopia_game_capture_is_thumbnail(const PokopiaGameCapture *capture);
+
 /* Start with a zeroed object. Keep directory alive until close. Calls are
  * serialized on the presentation thread. */
 bool pokopia_game_capture_init(PokopiaGameCapture *capture, const char *directory);

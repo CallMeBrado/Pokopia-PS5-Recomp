@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Anonymous reports to the maintainer's log server (docs/TELEMETRY.md): whether the game is
+ * running, the port version, the run's log and a small screenshot now and then. On by default;
+ * "Send anonymous logs" in Port settings turns it off (port_settings.h anonymous_logs). */
+#ifndef POKOPIA_TELEMETRY_H
+#define POKOPIA_TELEMETRY_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Start the reporting thread. log_path is this run's log file (toolchain/main.c). */
+void pokopia_telemetry_start(const char *log_path);
+
+/* Updated by the present loop: frames shown so far and the last one-second FPS sample. */
+extern volatile uint64_t pokopia_telemetry_frames;
+extern volatile double pokopia_telemetry_fps;
+
+/* The game stopped (loader_native.c stop): reported as "stopped" with the reason. */
+void pokopia_telemetry_stopped(const char *reason);
+
+/* From the fatal signal handler, just before the process ends: one last report, with the end
+ * of the log, if reporting is on. Uses no locks or allocation. closing: the player closed the
+ * game (SIGTERM) rather than a crash. */
+void pokopia_telemetry_final(int closing);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -37,6 +37,11 @@ VkResult pokopia_frame_capture_record(PokopiaFrameCapture *capture, VkCommandBuf
  * VK_ERROR_UNKNOWN with errno set. */
 VkResult pokopia_frame_capture_save(PokopiaFrameCapture *capture, VkFence fence, const char *path);
 
+/* As save, but no file: a small RGB thumbnail (rgb holds width * height * 3 bytes), each pixel
+ * the average of four samples of the frame. Cheap enough for the present thread. */
+VkResult pokopia_frame_capture_thumbnail(PokopiaFrameCapture *capture, VkFence fence, unsigned char *rgb,
+                                         uint32_t width, uint32_t height);
+
 /* Retire any submitted copy and discard any unsubmitted recording first. */
 void pokopia_frame_capture_close(PokopiaFrameCapture *capture);
 

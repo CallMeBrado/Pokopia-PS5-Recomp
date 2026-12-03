@@ -1,0 +1,491 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Anonymous reports to the maintainer's log server; what is sent and why: docs/TELEMETRY.md.
+ *
+ * Every minute, while "Send anonymous logs" is on: a random install ID (made on this console,
+ * tied to nothing else), a random ID for this run, the port version, whether the game is loading
+ * or being played (with the FPS and render size), and the lines added to this run's log since
+ * the last report. While playing, a small screenshot (at most 480 x 360) every few minutes,
+ * taken silently from a frame already on its way to the screen (game_capture.h). Nothing about
+ * the console, its account or its network is read or sent; the server keeps no IP addresses.
+ *
+ * Plain HTTP: the title cannot link the PS5's TLS library. The server name is resolved with a
+ * small DNS query of our own (the title's libc has no resolver). For testing, the file
+ * /data/pokopia/telemetry-server.txt can name another server as host[:port]. */
+#include "telemetry.h"
+
+#include "game_capture.h"
+#include "port_settings.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef POKOPIA_PORT_VERSION
+#define POKOPIA_PORT_VERSION "dev"
+#endif
+
+#define PROJECT "pokopia-ps5"
+#define DEFAULT_HOST "logs.callmebrado.xyz"
+#define DEFAULT_PORT 80
+#define SETTINGS_FILE "/data/pokopia/port-settings.ini"
+#define SERVER_FILE "/data/pokopia/telemetry-server.txt"
+#define INSTALL_FILE "/data/pokopia/install-id.txt"
+
+enum {
+    BEAT_SECONDS = 60,
+    FIRST_BEAT_SECONDS = 20,
+    SHOT_FIRST_SECONDS = 90,   /* after the first frame */
+    SHOT_EVERY_SECONDS = 300,
+    LOG_CHUNK = 48 * 1024,     /* log bytes per report */
+    LOG_SESSION_CAP = 4 << 20, /* log bytes per run */
+    FINAL_TAIL = 24 * 1024,
+};
+
+volatile uint64_t pokopia_telemetry_frames;
+volatile double pokopia_telemetry_fps;
+
+static char log_path[256];
+static char host[128] = DEFAULT_HOST;
+static unsigned short port = DEFAULT_PORT;
+static char install_id[33], session_id[33];
+static volatile uint32_t server_ip;       /* network order; 0 = not resolved */
+static volatile int reporting;            /* the last settings read said on */
+static volatile off_t log_sent;           /* log bytes reported so far */
+static const char *volatile stop_reason;
+/* How often to report and to send a screenshot (0: never); the server's answers set them. */
+static volatile unsigned report_every = BEAT_SECONDS, shot_every = SHOT_EVERY_SECONDS;
+static time_t started;
+
+/* The PS5's own sleep: the title's libc sleep() ended the process on the console. */
+int sceKernelUsleep(unsigned int microseconds);
+static void wait_ms(unsigned ms)
+{
+    sceKernelUsleep(ms * 1000u);
+}
+
+/* --- small helpers ------------------------------------------------------------------------ */
+
+static void random_hex(char out[33])
+{
+    unsigned char bytes[16] = {0};
+    int fd = open("/dev/urandom", O_RDONLY);
+    ssize_t got = fd >= 0 ? read(fd, bytes, sizeof bytes) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (got != (ssize_t)sizeof bytes) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t x = (uint64_t)now.tv_nsec * 0x9e3779b97f4a7c15ull ^ (uint64_t)time(NULL) ^ (uintptr_t)&got;
+        for (size_t i = 0; i < sizeof bytes; ++i) {
+            x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+            bytes[i] ^= (unsigned char)x;
+        }
+    }
+    for (size_t i = 0; i < sizeof bytes; ++i)
+        snprintf(out + i * 2, 3, "%02x", bytes[i]);
+}
+
+static void load_install_id(void)
+{
+    FILE *file = fopen(INSTALL_FILE, "r");
+    if (file) {
+        char line[64] = "";
+        const bool ok = fgets(line, sizeof line, file) && strspn(line, "0123456789abcdef") == 32;
+        fclose(file);
+        if (ok) {
+            memcpy(install_id, line, 32);
+            install_id[32] = '\0';
+            return;
+        }
+    }
+    random_hex(install_id);
+    mkdir("/data/pokopia", 0777);
+    file = fopen(INSTALL_FILE, "w");
+    if (file) {
+        fprintf(file, "%s\n", install_id);
+        fclose(file);
+    }
+}
+
+static void load_server(void)
+{
+    FILE *file = fopen(SERVER_FILE, "r");
+    if (!file)
+        return;
+    char line[160] = "";
+    if (fgets(line, sizeof line, file)) {
+        line[strcspn(line, " \r\n")] = '\0';
+        char *colon = strchr(line, ':');
+        unsigned value = 0;
+        if (colon) {
+            *colon = '\0';
+            value = (unsigned)strtoul(colon + 1, NULL, 10);
+        }
+        if (line[0] && strlen(line) < sizeof host) {
+            snprintf(host, sizeof host, "%s", line);
+            if (value && value < 65536)
+                port = (unsigned short)value;
+        }
+    }
+    fclose(file);
+}
+
+static bool reporting_enabled(void)
+{
+    PokopiaSettings settings;
+    pokopia_settings_load(&settings, SETTINGS_FILE); /* the file is the truth: the menu saves it */
+    return settings.anonymous_logs;
+}
+
+/* --- DNS: one A query over UDP ------------------------------------------------------------ */
+
+static size_t skip_name(const unsigned char *p, size_t at, size_t size)
+{
+    while (at < size) {
+        const unsigned len = p[at];
+        if (len == 0)
+            return at + 1;
+        if ((len & 0xc0) == 0xc0)
+            return at + 2;
+        at += 1 + len;
+    }
+    return size + 1;
+}
+
+static uint32_t dns_query(uint32_t resolver, const char *name)
+{
+    unsigned char packet[512];
+    size_t n = 0;
+    const uint16_t id = (uint16_t)(time(NULL) ^ (uintptr_t)packet);
+    const unsigned char header[12] = { (unsigned char)(id >> 8), (unsigned char)id, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0 };
+    memcpy(packet, header, sizeof header);
+    n = sizeof header;
+    for (const char *label = name; *label;) {
+        const size_t len = strcspn(label, ".");
+        if (!len || len > 63 || n + len + 6 > sizeof packet)
+            return 0;
+        packet[n++] = (unsigned char)len;
+        memcpy(packet + n, label, len);
+        n += len;
+        label += len + (label[len] == '.');
+    }
+    const unsigned char tail[5] = {0, 0, 1, 0, 1}; /* end of name, type A, class IN */
+    memcpy(packet + n, tail, sizeof tail);
+    n += sizeof tail;
+
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return 0;
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = resolver };
+    uint32_t answer = 0;
+    if (sendto(fd, packet, n, 0, (struct sockaddr *)&to, sizeof to) == (ssize_t)n) {
+        struct pollfd wait = { .fd = fd, .events = POLLIN };
+        if (poll(&wait, 1, 3000) == 1) {
+            unsigned char reply[512];
+            const ssize_t got = recv(fd, reply, sizeof reply, 0);
+            if (got >= 12 && reply[0] == packet[0] && reply[1] == packet[1] && (reply[3] & 0x0f) == 0) {
+                const size_t size = (size_t)got;
+                const unsigned answers = (unsigned)reply[6] << 8 | reply[7];
+                size_t at = skip_name(reply, 12, size) + 4;
+                for (unsigned i = 0; i < answers && at + 10 <= size && !answer; ++i) {
+                    at = skip_name(reply, at, size);
+                    if (at + 10 > size)
+                        break;
+                    const unsigned type = (unsigned)reply[at] << 8 | reply[at + 1];
+                    const unsigned length = (unsigned)reply[at + 8] << 8 | reply[at + 9];
+                    at += 10;
+                    if (type == 1 && length == 4 && at + 4 <= size)
+                        memcpy(&answer, reply + at, 4);
+                    at += length;
+                }
+            }
+        }
+    }
+    close(fd);
+    return answer;
+}
+
+static bool resolve(void)
+{
+    struct in_addr direct;
+    if (inet_pton(AF_INET, host, &direct) == 1) {
+        server_ip = direct.s_addr;
+        return true;
+    }
+    static const char *const resolvers[] = {"1.1.1.1", "8.8.8.8", "9.9.9.9"};
+    for (size_t i = 0; i < sizeof resolvers / sizeof resolvers[0]; ++i) {
+        struct in_addr resolver;
+        if (inet_pton(AF_INET, resolvers[i], &resolver) != 1)
+            continue;
+        const uint32_t ip = dns_query(resolver.s_addr, host);
+        if (ip) {
+            server_ip = ip;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* --- HTTP --------------------------------------------------------------------------------- */
+
+static bool send_all(int fd, const void *data, size_t size, int timeout_ms)
+{
+    const char *p = data;
+    while (size) {
+        struct pollfd wait = { .fd = fd, .events = POLLOUT };
+        if (poll(&wait, 1, timeout_ms) != 1)
+            return false;
+        const ssize_t sent = send(fd, p, size, 0);
+        if (sent <= 0) {
+            if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+                continue;
+            return false;
+        }
+        p += sent;
+        size -= (size_t)sent;
+    }
+    return true;
+}
+
+/* POST and check for a 2xx answer; the start of the answer (headers and body) goes to `answer`
+ * when given. No allocation: safe enough for the final report. */
+static bool http_post(const char *target, const char *type, const void *body, size_t size, int timeout_ms,
+                      char *answer, size_t answer_size)
+{
+    const uint32_t ip = server_ip;
+    if (!ip)
+        return false;
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return false;
+    const int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = ip };
+    bool ok = connect(fd, (struct sockaddr *)&to, sizeof to) == 0;
+    if (!ok && errno == EINPROGRESS) {
+        struct pollfd wait = { .fd = fd, .events = POLLOUT };
+        int error = 0;
+        socklen_t length = sizeof error;
+        ok = poll(&wait, 1, timeout_ms) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && !error;
+    }
+    char head[512];
+    const int head_size = snprintf(head, sizeof head,
+                                   "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: pokopia-ps5/%s\r\n"
+                                   "Content-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                                   target, host, POKOPIA_PORT_VERSION, type, size);
+    ok = ok && head_size > 0 && (size_t)head_size < sizeof head && send_all(fd, head, (size_t)head_size, timeout_ms) &&
+         send_all(fd, body, size, timeout_ms);
+    if (ok) {
+        char small[32];
+        char *reply = answer && answer_size > 16 ? answer : small;
+        const size_t room = reply == small ? sizeof small : answer_size;
+        size_t got = 0;
+        while (got < room - 1) {
+            struct pollfd wait = { .fd = fd, .events = POLLIN };
+            if (poll(&wait, 1, timeout_ms) != 1)
+                break;
+            const ssize_t n = recv(fd, reply + got, room - 1 - got, 0);
+            if (n <= 0)
+                break;
+            got += (size_t)n;
+        }
+        reply[got] = '\0';
+        ok = got >= 12 && !strncmp(reply, "HTTP/1.", 7) && reply[9] == '2';
+    }
+    close(fd);
+    return ok;
+}
+
+/* --- reports ------------------------------------------------------------------------------ */
+
+/* JSON string body for raw bytes; bytes above 0x7f as \u00XX so the text is always valid. */
+static size_t json_escape(char *out, size_t room, const unsigned char *in, size_t size)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t n = 0;
+    for (size_t i = 0; i < size && n + 7 < room; ++i) {
+        const unsigned char c = in[i];
+        if (c == '"' || c == '\\') {
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c == '\n') {
+            out[n++] = '\\';
+            out[n++] = 'n';
+        } else if (c < 0x20 || c > 0x7e) {
+            memcpy(out + n, "\\u00", 4);
+            out[n + 4] = hex[c >> 4];
+            out[n + 5] = hex[c & 15];
+            n += 6;
+        } else {
+            out[n++] = (char)c;
+        }
+    }
+    return n;
+}
+
+static void describe(char *state, size_t state_size, char *detail, size_t detail_size)
+{
+    const uint64_t frames = pokopia_telemetry_frames;
+    snprintf(state, state_size, "%s", stop_reason ? "stopped" : frames ? "in game" : "loading");
+    if (stop_reason)
+        snprintf(detail, detail_size, "%.120s", stop_reason);
+    else if (frames)
+        snprintf(detail, detail_size, "%.0f fps, %up", pokopia_telemetry_fps, pokopia_render_height_running);
+    else
+        detail[0] = '\0';
+}
+
+/* {"project":..,"log":"<escaped>"}; returns the length. */
+static size_t build_report(char *out, size_t room, const char *state, const char *detail,
+                           const unsigned char *log, size_t log_size)
+{
+    char escaped_detail[300];
+    const size_t d = json_escape(escaped_detail, sizeof escaped_detail - 1, (const unsigned char *)detail, strlen(detail));
+    escaped_detail[d] = '\0';
+    int n = snprintf(out, room,
+                     "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"%s\",\"version\":\"%s\","
+                     "\"platform\":\"PS5\",\"state\":\"%s\",\"detail\":\"%s\",\"uptime\":%ld,\"log\":\"",
+                     install_id, session_id, POKOPIA_PORT_VERSION, state, escaped_detail,
+                     (long)(time(NULL) - started));
+    if (n < 0 || (size_t)n >= room)
+        return 0;
+    size_t size = (size_t)n + json_escape(out + n, room - (size_t)n - 3, log, log_size);
+    memcpy(out + size, "\"}", 2);
+    return size + 2;
+}
+
+static void report(void)
+{
+    static unsigned char log[LOG_CHUNK];
+    static char json[LOG_CHUNK * 6 + 2048];
+    size_t log_size = 0;
+    off_t from = log_sent;
+    if (from < LOG_SESSION_CAP) {
+        const int fd = open(log_path, O_RDONLY);
+        if (fd >= 0) {
+            const ssize_t got = pread(fd, log, sizeof log, from);
+            close(fd);
+            if (got > 0)
+                log_size = (size_t)got;
+        }
+    }
+    char state[32], detail[160];
+    describe(state, sizeof state, detail, sizeof detail);
+    const size_t size = build_report(json, sizeof json, state, detail, log, log_size);
+    char answer[1024];
+    if (size && http_post("/api/v1/ingest", "application/json", json, size, 8000, answer, sizeof answer)) {
+        log_sent = from + (off_t)log_size;
+        const char *interval = strstr(answer, "\"interval\":");
+        const char *shots = strstr(answer, "\"shot_interval\":");
+        if (interval) {
+            const long value = strtol(interval + 11, NULL, 10);
+            if (value >= 15 && value <= 900)
+                report_every = (unsigned)value;
+        }
+        if (shots) {
+            const long value = strtol(shots + 16, NULL, 10);
+            if (value == 0 || (value >= 60 && value <= 3600))
+                shot_every = (unsigned)value;
+        }
+    } else {
+        server_ip = 0; /* resolve again next time */
+    }
+}
+
+static void send_screenshot(void)
+{
+    PokopiaThumbnail *thumb = &pokopia_thumbnail;
+    __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&thumb->requested, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < 100 && !__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE); ++i)
+        wait_ms(100);
+    __atomic_store_n(&thumb->requested, 0, __ATOMIC_RELEASE);
+    if (!__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE))
+        return;
+    char target[256];
+    snprintf(target, sizeof target,
+             "/api/v1/screenshot?project=" PROJECT "&install=%s&session=%s&width=%u&height=%u&format=rgb24", install_id,
+             session_id, thumb->width, thumb->height);
+    http_post(target, "application/octet-stream", thumb->rgb, (size_t)thumb->width * thumb->height * 3, 15000, NULL, 0);
+    __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
+}
+
+static void *telemetry_main(void *unused)
+{
+    (void)unused;
+    wait_ms(FIRST_BEAT_SECONDS * 1000u);
+    load_install_id();
+    load_server();
+    time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0;
+    for (;;) {
+        const time_t now = time(NULL);
+        if (!last_report || now - last_report >= (time_t)report_every) {
+            last_report = now;
+            reporting = reporting_enabled();
+            if (reporting) {
+                if (!server_ip && now - last_resolve >= 60) {
+                    last_resolve = now;
+                    resolve();
+                }
+                if (server_ip)
+                    report();
+            }
+        }
+        if (pokopia_telemetry_frames && !first_frame)
+            first_frame = now;
+        if (reporting && server_ip && shot_every && first_frame && !stop_reason &&
+            (last_shot ? now - last_shot >= (time_t)shot_every : now - first_frame >= SHOT_FIRST_SECONDS)) {
+            last_shot = now;
+            send_screenshot();
+        }
+        wait_ms(5000);
+    }
+    return NULL;
+}
+
+void pokopia_telemetry_start(const char *path)
+{
+    snprintf(log_path, sizeof log_path, "%s", path ? path : "");
+    random_hex(session_id);
+    started = time(NULL);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, telemetry_main, NULL) == 0)
+        pthread_detach(thread);
+}
+
+void pokopia_telemetry_stopped(const char *reason)
+{
+    stop_reason = reason ? reason : "stopped";
+}
+
+void pokopia_telemetry_final(int closing)
+{
+    static unsigned char tail[FINAL_TAIL];
+    static char json[FINAL_TAIL * 6 + 2048];
+    if (!reporting || !server_ip || !install_id[0])
+        return;
+    size_t tail_size = 0;
+    if (!closing) {
+        const int fd = open(log_path, O_RDONLY);
+        if (fd >= 0) {
+            const ssize_t got = pread(fd, tail, sizeof tail, log_sent);
+            close(fd);
+            if (got > 0)
+                tail_size = (size_t)got;
+        }
+    }
+    const size_t size = build_report(json, sizeof json, closing ? "closed" : "crashed", "", tail, tail_size);
+    if (size)
+        http_post("/api/v1/ingest", "application/json", json, size, 1500, NULL, 0);
+}

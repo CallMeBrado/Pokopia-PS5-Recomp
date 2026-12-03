@@ -8,7 +8,7 @@
 PokopiaSettings pokopia_settings = {
     .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
     .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-    .render_height = 1080,
+    .render_height = 1080, .anonymous_logs = true,
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
@@ -23,7 +23,7 @@ void pokopia_settings_defaults(PokopiaSettings *settings)
     *settings = (PokopiaSettings){
         .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
         .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-        .render_height = 1080,
+        .render_height = 1080, .anonymous_logs = true,
     };
 }
 
@@ -55,6 +55,8 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
             settings->sharpness = value;
         else if (!strcmp(key, "render_height") && pokopia_settings_render_height_valid(value))
             settings->render_height = value;
+        else if (!strcmp(key, "anonymous_logs"))
+            settings->anonymous_logs = value != 0;
     }
     fclose(file);
 }
@@ -74,9 +76,11 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "# frame_cap: 60, 30 or 0 (uncapped); upscaler: 0 FSR 1, 1 bilinear; sharpness: 0-4\n"
             "frame_cap = %u\nupscaler = %u\nsharpness = %u\n"
             "# render_height: 720, 900, 1080 or 1440 (experimental); applies after a restart\n"
-            "render_height = %u\n",
+            "render_height = %u\n"
+            "# anonymous_logs: 1 sends anonymous status, logs and screenshots to help fix the port, 0 sends nothing\n"
+            "anonymous_logs = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
-            settings->upscaler, settings->sharpness, settings->render_height);
+            settings->upscaler, settings->sharpness, settings->render_height, settings->anonymous_logs);
     const bool ok = fclose(file) == 0;
     return ok && rename(temp, path) == 0;
 }

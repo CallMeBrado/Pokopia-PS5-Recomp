@@ -27,11 +27,19 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 
 ## Install and run
 
-**From RecompStore:** install **Pokopia (PS5)** from RecompStore; it contains no game files. Then run
-the builder from the latest release with your dump (see the requirements below), tick **Game package
-for RecompStore**, copy the `PokopiaGamePackage` folder to a USB drive, and pick it in RecompStore >
-Pokopia (PS5) > Your game files. Store updates keep it. To build the whole title yourself instead,
-follow the steps below.
+**From RecompStore (no PC needed):** install **Pokopia (PS5)** from RecompStore. It contains the
+port and the translated game code, but none of the game's files: you add those from your own dump
+(see the requirements below). Copy your dump's `updates/655360/exefs` and `updates/655360/romfs`
+folders to a USB drive, then pick them in RecompStore > Pokopia (PS5) > Your game files. Or copy
+both folders by FTP into `/data/homebrew/PPSA94011/game/`, so you have `game/exefs/main` and
+`game/romfs/LI_C0_R.IDX`. The first start checks your files are the right version. Store updates
+keep them.
+
+If a scene draws something invisible or missing, the port may lack one of the game's shaders: it
+saves the shader to `/data/pokopia/debug/missing/`. Attach that folder to an issue so the next
+release can include it.
+
+To build the whole title yourself instead, follow the steps below.
 
 ### 1. Check the requirements
 
@@ -91,11 +99,19 @@ Saves are stored separately at `/data/pokopia/save-r40`. Back up that directory 
 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
-for confirm, adjust the frame limit and upscaler, pick the render resolution, and toggle the FPS and
-debug overlays. A new render resolution applies the next time the game starts. The port saves these
-options at `/data/pokopia/port-settings.ini`.
+for confirm, adjust the frame limit and upscaler, pick the render resolution, toggle the FPS and
+debug overlays, and turn anonymous reports on or off. A new render resolution applies the next time
+the game starts. The port saves these options at `/data/pokopia/port-settings.ini`.
 
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
+
+## Anonymous reports
+
+**The port sends anonymous reports by default** to help find and fix problems: whether the game is
+loading or being played, the port version, the port's own log, and a small screenshot every few
+minutes, taken silently. Reports carry a random ID made on your console, nothing that identifies you,
+your console or your account, and the server keeps no IP addresses. To turn them off, open **Port
+settings** and set **Send anonymous logs** to **Off**. Details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
 ## Developer build
 
