@@ -750,6 +750,17 @@ HznAppletReply hzn_applet_send_sync(HznApplet *applet, void *buffer, size_t size
             applet->terminate_result = result;
         return reply;
     }
+    if (object->type == application_functions &&
+        (command == 32 || command == 33 || command == 60 || command == 67 || command == 68 || command == 90 ||
+         command == 124 || command == 170)) {
+        /* 1.2.5: requests with nothing to return that only change system behaviour this runtime
+         * does not have (Begin/EndBlockingHomeButton, SetMediaPlaybackState, game-play recording,
+         * EnableApplicationCrashReport, all-thread dump on crash, HDCP). 90 stopped a player's
+         * game after an hour ("unsupported applet-service request", 2026-12-04). */
+        if (request.has_copy_handle)
+            return svc_result(INVALID_COMBINATION);
+        return reply_cmif(tls, size, true, 0, NULL);
+    }
     if (object->type == application_functions && (command == 320 || command == 321)) {
         if (in_size != 16 || request.has_copy_handle || request.has_pid ||
             request.has_buffer_descriptors)

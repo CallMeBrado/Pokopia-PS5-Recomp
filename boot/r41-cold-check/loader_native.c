@@ -3804,11 +3804,23 @@ static NvnFrontProgramLinkResult link_nvn_program(void *opaque, void *program,
             shaders = nvn_shader_cache_open(path, &status);
         free(path);
 #else
+        /* 1.2.5: the pack shipped with the port first. Shaders are keyed by their code, so it serves
+         * any game package; an older builder package's own pack (when the game fell back to it)
+         * lacked shaders the intro needs, which drew new games black. */
         char shader_dir[512];
-        snprintf(shader_dir, sizeof shader_dir, "%s/shaders", pokopia_game_dir);
-        shaders = nvn_shader_cache_open(shader_dir, &status);
+        const char *opened = POKOPIA_PORT_DIR "/shaders";
+        shaders = nvn_shader_cache_open(opened, &status);
+        if (!shaders) {
+            snprintf(shader_dir, sizeof shader_dir, "%s/shaders", pokopia_game_dir);
+            opened = shader_dir;
+            shaders = nvn_shader_cache_open(shader_dir, &status);
+        }
         if (!shaders && status == NVN_SHADER_CACHE_MISSING)
-            shaders = nvn_shader_cache_open("/data/pokopia/shaders", &status);
+            shaders = nvn_shader_cache_open(opened = "/data/pokopia/shaders", &status);
+        if (shaders) {
+            fprintf(probe_log, "NVN shader cache %s: %zu shaders\n", opened, nvn_shader_cache_count(shaders));
+            fflush(probe_log);
+        }
 #endif
         if (!shaders) {
             fprintf(probe_log, "NVN shader cache could not open (%d)\n", status);
