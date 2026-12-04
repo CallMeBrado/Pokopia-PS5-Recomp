@@ -132,14 +132,9 @@ static void configure_render_height(FILE *log)
         fputs("Invalid render resolution setting. Using 1080.\n", log);
         height = POKOPIA_RENDER_NATIVE_HEIGHT;
     }
-    /* The targets are made at the largest choice; the chosen height is drawn inside them and the
-     * port menu changes it live (loader_native.c render_live_height). */
-    render_height = POKOPIA_RENDER_MAX_HEIGHT;
-    pokopia_render_height_running = POKOPIA_RENDER_MAX_HEIGHT;
-    pokopia_render_height_live = height;
-    pokopia_render_height_shown = height;
-    fprintf(log, "Pokopia internal render extent %ux%u, drawing %ux%u\n", render_height * 16 / 9, render_height,
-            height * 16 / 9, height);
+    render_height = height;
+    pokopia_render_height_running = height;
+    fprintf(log, "Pokopia internal render extent %ux%u\n", height * 16 / 9, height);
 }
 
 bool pokopia_boot_render_override(uint32_t *width, uint32_t *height)

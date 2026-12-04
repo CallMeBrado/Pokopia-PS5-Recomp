@@ -2935,11 +2935,8 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
         const PokopiaVkTexture *sized = draw.target ? draw.target : draw.depth_target;
         const float vw = draw.viewport.width;
         const float vh = draw.viewport.height < 0 ? -draw.viewport.height : draw.viewport.height;
-        /* The live render resolution draws into the top-left share of the same targets. */
-        const bool full = sized && draw.viewport.x == 0 && vw <= (float)sized->extent.width &&
-                          vh <= (float)sized->extent.height && (vw != 1920.0f || vh != 1080.0f) &&
-                          fabsf(vw * (float)sized->extent.height - vh * (float)sized->extent.width) <=
-                              2.0f * (float)sized->extent.width;
+        const bool full = sized && draw.viewport.x == 0 && vw == (float)sized->extent.width &&
+                          vh == (float)sized->extent.height && (vw != 1920.0f || vh != 1080.0f);
         for (uint32_t u = 0; full && u < draw.uniform_count; ++u) {
             const float *f = draw.uniforms[u].data.data;
             if (!vertex_uniform[u] || !f || draw.uniforms[u].data.bytes < sizeof screen_constants[u])
@@ -4042,6 +4039,16 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
         return dispatch_hot_command(replay, x, HOT_DRAW_BASE_VERTEX);
     if (!strcmp(name, "nvnCommandBufferDrawElementsInstanced"))
         return dispatch_hot_command(replay, x, HOT_DRAW_INSTANCED);
+    if (!strcmp(name, "nvnCommandBufferDrawArraysInstanced")) {
+        /* 1.2.4: (cmd, mode, first, count, baseInstance, instanceCount). First seen loading a save
+         * in the evening (TRIANGLE_STRIP, 4 vertices, 8 instances); unhandled, it stopped the game.
+         * The instance arguments go where DrawElementsInstanced keeps them (x[6], x[7]). */
+        uint64_t args[32];
+        memcpy(args, x, sizeof args);
+        args[6] = x[4];
+        args[7] = x[5];
+        return record_draw(replay, args, false, false, true);
+    }
     if (!strcmp(name, "nvnCommandBufferDrawArraysIndirect") ||
         !strcmp(name, "nvnCommandBufferDrawElementsIndirect")) {
         /* R75: the world issues indirect draws (first seen DrawArraysIndirect

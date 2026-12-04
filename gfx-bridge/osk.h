@@ -56,6 +56,8 @@ typedef struct {
     unsigned row;
     int held_dx, held_dy;
     uint64_t next_repeat_ms;
+    bool notice;       /* the "applies next launch" pop-up is showing; any button closes it */
+    bool notice_shown; /* it was shown in this opening of the menu (once is enough) */
 } PokopiaMenu;
 
 typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED } PokopiaMenuState;

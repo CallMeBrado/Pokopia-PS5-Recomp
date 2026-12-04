@@ -496,6 +496,11 @@ static void menu_change(PokopiaMenu *menu, int step)
             if (heights[i] == v->render_height)
                 at = i;
         v->render_height = heights[(at + (step < 0 ? CHOICES - 1u : 1u)) % CHOICES];
+        /* The first change in this opening of the menu: say it applies on the next launch. */
+        if (!menu->notice_shown && v->render_height != pokopia_render_height_running) {
+            menu->notice = true;
+            menu->notice_shown = true;
+        }
         break;
     }
     case POKOPIA_MENU_LOGS:
@@ -511,6 +516,19 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
 {
     const uint64_t pressed = buttons & ~previous;
     *changed = false;
+    if (menu->notice) {
+        /* The pop-up takes the next press (or stick push) and only closes itself. */
+        const bool pushed = lx < -16000 || lx > 16000 || ly < -16000 || ly > 16000;
+        const bool was_pushed = menu->held_dx || menu->held_dy;
+        menu->held_dx = lx < -16000 ? -1 : lx > 16000 ? 1 : 0;
+        menu->held_dy = ly > 16000 ? -1 : ly < -16000 ? 1 : 0;
+        if (pressed || (pushed && !was_pushed)) {
+            menu->notice = false;
+            menu->next_repeat_ms = now_ms + 380;
+            *changed = true;
+        }
+        return POKOPIA_MENU_OPEN;
+    }
     if (pressed & (POKOPIA_OSK_B | POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
         return POKOPIA_MENU_CLOSED;
     int dx = 0, dy = 0;
@@ -592,9 +610,12 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     const int border = (int)(6 * s) + 1, head = (int)(150 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
     draw_text(&c, (int)(60 * s), (int)(100 * s), "Port settings", 0.9f * s, white);
-    const char *const hint = "PS5 port only - the game's own settings are unchanged";
+    /* A render resolution change takes effect on the next start: say so while it differs. */
+    const bool restart = menu->values.render_height != pokopia_render_height_running;
+    const char *const hint = restart ? "Render resolution applies after restarting the game"
+                                     : "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,
-              (Color){190, 200, 240});
+              restart ? (Color){255, 214, 120} : (Color){190, 200, 240});
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
@@ -653,4 +674,22 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     draw_text(&c, lx, legend_y + (int)(18 * s), "Close", 0.55f * s, ink);
     lx += text_width("Close", 0.55f * s) + (int)(60 * s);
     draw_text(&c, lx, legend_y + (int)(18 * s), "Left/Right  Change    Up/Down  Select", 0.55f * s, ink);
+
+    if (menu->notice) {
+        /* Pop-up over the middle of the panel. */
+        const int bw = (int)(1180 * s), bh = (int)(430 * s);
+        const int bx = ((int)width - bw) / 2, by = ((int)height - bh) / 2;
+        round_rect(&c, bx - (int)(8 * s), by - (int)(8 * s), bw + (int)(16 * s), bh + (int)(16 * s), (int)(30 * s), frame);
+        round_rect(&c, bx, by, bw, bh, (int)(24 * s), row_bg);
+        round_rect(&c, bx, by, bw, (int)(110 * s), (int)(24 * s), band);
+        fill(&c, bx, by + (int)(80 * s), bw, (int)(30 * s), band);
+        static const char *const title = "Restart required";
+        draw_text(&c, bx + (bw - text_width(title, 0.8f * s)) / 2, by + (int)(76 * s), title, 0.8f * s, white);
+        static const char *const lines[] = {"The new render resolution takes effect", "the next time you launch the game."};
+        for (int i = 0; i < 2; ++i)
+            draw_text(&c, bx + (bw - text_width(lines[i], 0.62f * s)) / 2, by + (int)((190 + 70 * i) * s), lines[i],
+                      0.62f * s, ink);
+        static const char *const dismiss = "Press any button to continue";
+        draw_text(&c, bx + (bw - text_width(dismiss, 0.5f * s)) / 2, by + bh - (int)(40 * s), dismiss, 0.5f * s, muted);
+    }
 }

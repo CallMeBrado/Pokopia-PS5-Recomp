@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <orbis/libkernel.h>
 
 #ifdef POKOPIA_GUEST_PROBE
@@ -36,6 +37,11 @@ int main(void)
     const char *log_path = "/data/pokopia-ps4-loader-probe.txt";
 #else
     const char *log_path = "/data/pokopia-ps4-probe.txt";
+#endif
+#ifdef __PROSPERO__
+    /* 1.2.4: a fresh install has no /data/pokopia yet (the loader made it later), so the first
+     * launch had no log at all and anonymous reports arrived without one. */
+    mkdir("/data/pokopia", 0777);
 #endif
     FILE *log = fopen(log_path, "w");
     if (log == NULL)

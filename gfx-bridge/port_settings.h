@@ -21,19 +21,14 @@ typedef struct {
     unsigned upscaler;  /* FSR 1 or bilinear */
     unsigned sharpness; /* FSR sharpening, 0 (soft) to 4 (sharpest) */
     unsigned render_height; /* the game's internal render height: 720, 900, 1080 (native), 1296 or 1440
-                             * (experimental); applies on the next frame (1.2.3). 1296p holds 60 fps where
-                             * 1440p is GPU-limited (55-57 fps outdoors, 2026-12-03) */
+                             * (experimental); read at boot, so a change applies after a restart. 1296p holds
+                             * 60 fps where 1440p is GPU-limited (55-57 fps outdoors, 2026-12-03) */
     bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;
-/* The largest render height: the game's targets are created at it once, at boot. */
-enum { POKOPIA_RENDER_MAX_HEIGHT = 1440 };
+/* The render height this run actually uses (set at boot). */
 extern unsigned pokopia_render_height_running;
-/* The height drawn inside them, set from the port menu at any time. */
-extern volatile unsigned pokopia_render_height_live;
-/* The height the last frame was sized for (reports). */
-extern volatile unsigned pokopia_render_height_shown;
 bool pokopia_settings_render_height_valid(unsigned height);
 /* Advanced whenever the prompts or confirm setting changes: the textures
  * carrying button glyphs are uploaded again with the matching patch. */
