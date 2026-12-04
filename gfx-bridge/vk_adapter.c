@@ -6,6 +6,9 @@
 #include "vk_flush.h"
 #include "nvn_guest_layout.h"
 #include "vk_ledger.h"
+#ifndef _WIN32
+#include "telemetry.h"
+#endif
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -1291,6 +1294,9 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
 #endif
 
     const uint32_t version = adapter->properties.apiVersion;
+#ifndef _WIN32
+    pokopia_telemetry_set_gpu(adapter->properties.deviceName, adapter->properties.vendorID, adapter->properties.deviceID);
+#endif
     fprintf(log, "Vulkan adapter %s API %u.%u.%u queue-family=%u ASTC=%u BC=%u\n",
             adapter->properties.deviceName, VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version),
             VK_API_VERSION_PATCH(version), adapter->family, adapter->features.textureCompressionASTC_LDR,

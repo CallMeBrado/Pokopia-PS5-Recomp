@@ -110,8 +110,8 @@ the game starts. The port saves these options at `/data/pokopia/port-settings.in
 ## Anonymous reports
 
 **The port sends anonymous reports by default** to help find and fix problems: whether the game is
-loading or being played, the port version, the port's own log, and a small screenshot every few
-minutes, taken silently. Reports carry a random ID made on your console, nothing that identifies you,
+loading or being played, the port version, which console model and system software it runs on, the
+port's own log, and a small screenshot every few minutes, taken silently. Reports carry a random ID made on your console, nothing that identifies you,
 your console or your account, and the server keeps no IP addresses. To turn them off, open **Port
 settings** and set **Send anonymous logs** to **Off**. Details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 

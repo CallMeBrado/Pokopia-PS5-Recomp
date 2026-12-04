@@ -23,6 +23,9 @@ void pokopia_telemetry_frame(void);
 extern volatile uint64_t pokopia_telemetry_frames;
 extern volatile double pokopia_telemetry_fps;
 
+/* The GPU the graphics driver reports (vk_adapter.c): sent with the console model. */
+void pokopia_telemetry_set_gpu(const char *name, uint32_t vendor_id, uint32_t device_id);
+
 /* The game stopped (loader_native.c stop): reported as "stopped" with the reason. */
 void pokopia_telemetry_stopped(const char *reason);
 

@@ -36,6 +36,57 @@
 #endif
 
 #define PROJECT "pokopia-ps5"
+
+/* 1.2.6: what the console is, for the dashboard (nothing that identifies one console): the system
+ * software version, the SoC's part number (a PS5 Pro has another chip) and the GPU's name. */
+#if defined(__PROSPERO__)
+struct telemetry_sw_version { size_t size; char text[0x1c]; uint32_t version; };
+extern int32_t sceKernelGetSystemSwVersion(struct telemetry_sw_version *version);
+extern int sysctlbyname(const char *, void *, size_t *, const void *, size_t);
+#endif
+static char gpu_name[64];
+static uint32_t gpu_vendor, gpu_device; /* kept for logs; the driver answers 0 for the device */
+static char firmware[32], hardware[128];
+
+void pokopia_telemetry_set_gpu(const char *name, uint32_t vendor_id, uint32_t device_id)
+{
+    snprintf(gpu_name, sizeof gpu_name, "%s", name ? name : "");
+    gpu_vendor = vendor_id;
+    gpu_device = device_id;
+}
+
+/* Called once on the reporting thread. Keeps only printable ASCII. */
+static void describe_console(void)
+{
+    char soc[64] = "?";
+#if defined(__PROSPERO__)
+    struct telemetry_sw_version sw = { .size = sizeof sw };
+    if (sceKernelGetSystemSwVersion(&sw) == 0) {
+        sw.text[sizeof sw.text - 1] = '\0';
+        snprintf(firmware, sizeof firmware, "%s", sw.text);
+        if (!firmware[0] && sw.version)
+            snprintf(firmware, sizeof firmware, "%x.%02x", sw.version >> 24, (sw.version >> 16) & 0xff);
+    }
+    /* hw.model is the AMD part number of the SoC ("100-000000575" on a PS5, 2026-12-04); a PS5 Pro has
+     * another chip. sceKernelGetCpuFrequency answers 0 and the driver's device ID is 0, and
+     * sceKernelIsKratos / IsNeoMode / HasNeoMode end the process (tried 2026-12-04): not used. */
+    size_t size = sizeof soc - 1;
+    if (sysctlbyname("hw.model", soc, &size, NULL, 0) == 0) {
+        soc[size < sizeof soc ? size : sizeof soc - 1] = '\0';
+        for (size_t end = strlen(soc); end && soc[end - 1] == ' '; --end)
+            soc[end - 1] = '\0';
+    } else {
+        snprintf(soc, sizeof soc, "?");
+    }
+#endif
+    snprintf(hardware, sizeof hardware, "soc %s, gpu %s", soc, gpu_name[0] ? gpu_name : "?");
+    for (char *p = firmware; *p; ++p)
+        if (*p < 0x20 || *p > 0x7e || *p == '"' || *p == '\\')
+            *p = '?';
+    for (char *p = hardware; *p; ++p)
+        if (*p < 0x20 || *p > 0x7e || *p == '"' || *p == '\\')
+            *p = '?';
+}
 #define DEFAULT_HOST "logs.callmebrado.xyz"
 #define DEFAULT_PORT 80
 #define SETTINGS_FILE "/data/pokopia/port-settings.ini"
@@ -354,8 +405,9 @@ static size_t build_report(char *out, size_t room, const char *state, const char
     escaped_detail[d] = '\0';
     int n = snprintf(out, room,
                      "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"%s\",\"version\":\"%s\","
-                     "\"platform\":\"PS5\",\"state\":\"%s\",\"detail\":\"%s\",\"uptime\":%ld,\"log\":\"",
-                     install_id, session_id, POKOPIA_PORT_VERSION, state, escaped_detail,
+                     "\"platform\":\"PS5\",\"firmware\":\"%s\",\"hardware\":\"%s\","
+                     "\"state\":\"%s\",\"detail\":\"%s\",\"uptime\":%ld,\"log\":\"",
+                     install_id, session_id, POKOPIA_PORT_VERSION, firmware, hardware, state, escaped_detail,
                      (long)(time(NULL) - started));
     if (n < 0 || (size_t)n >= room)
         return 0;
@@ -422,6 +474,7 @@ static void send_screenshot(void)
 
 static void *telemetry_main(void *unused)
 {
+    describe_console();
     (void)unused;
     load_install_id();
     load_server();

@@ -15,6 +15,9 @@ Regularly while the game runs, once a minute by default (the server can set anyw
   It is not linked to your console, account or PSN ID. Delete the file to get a new one.
 - A random ID for this run of the game.
 - The port version (for example 1.2.0) and "PS5".
+- What kind of console it is (from the next update after 1.2.5): the PS5 system software version (for example 7.20),
+  the part number of its processor chip and the GPU's name, which tell a PS5 from a PS5 Pro. These
+  are the same on every console of a model; they do not identify yours.
 - Whether the game is loading or being played, with the frame rate and render resolution.
 - The lines the port added to its log (`/data/pokopia/ps5-game-boot-r65.txt`) since the last report.
   The log records what the port does: loading steps, settings, graphics and errors. It does not
