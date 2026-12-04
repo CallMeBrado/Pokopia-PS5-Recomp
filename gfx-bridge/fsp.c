@@ -616,6 +616,13 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
         }
         if (command == 1)
             return write_save_file(fsp, tls, size, &request, in_size, file);
+        if (command == 2) {
+            /* 1.2.6: Flush (no handler before; it would have stopped the game). */
+            if (request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
+                return svc_result(INVALID_COMBINATION);
+            const uint32_t result = (file->mode & SAVE_OPEN_WRITE) ? hzn_save_flush(file->stream) : 0;
+            return reply_cmif(tls, size, true, result, NULL);
+        }
         if (command == 4) {
             if (in_size != 16 || request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
                 return svc_result(INVALID_COMBINATION);

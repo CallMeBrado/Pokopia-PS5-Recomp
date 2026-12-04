@@ -12,6 +12,7 @@
  * small DNS query of our own (the title's libc has no resolver). For testing, the file
  * /data/pokopia/telemetry-server.txt can name another server as host[:port]. */
 #include "telemetry.h"
+#include "jpeg_encode.h"
 
 #include "game_capture.h"
 #include "port_settings.h"
@@ -115,6 +116,7 @@ static volatile off_t log_sent;           /* log bytes reported so far */
 static const char *volatile stop_reason;
 /* How often to report and to send a screenshot (0: never); the server's answers set them. */
 static volatile unsigned report_every = BEAT_SECONDS, shot_every = SHOT_EVERY_SECONDS;
+static void note_live(const char *answer);
 static time_t started;
 
 /* The PS5's own sleep: the title's libc sleep() ended the process on the console. */
@@ -122,6 +124,13 @@ int sceKernelUsleep(unsigned int microseconds);
 static void wait_ms(unsigned ms)
 {
     sceKernelUsleep(ms * 1000u);
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
 }
 
 /* --- small helpers ------------------------------------------------------------------------ */
@@ -441,28 +450,130 @@ static void report(void)
         const char *shots = strstr(answer, "\"shot_interval\":");
         if (interval) {
             const long value = strtol(interval + 11, NULL, 10);
-            if (value >= 15 && value <= 900)
+            if (value >= 5 && value <= 900)
                 report_every = (unsigned)value;
         }
         if (shots) {
             const long value = strtol(shots + 16, NULL, 10);
-            if (value == 0 || (value >= 60 && value <= 3600))
+            if (value == 0 || (value >= 15 && value <= 3600))
                 shot_every = (unsigned)value;
         }
+        note_live(answer);
     } else {
         server_ip = 0; /* resolve again next time */
     }
 }
 
-static void send_screenshot(void)
+/* Live view (docs/TELEMETRY.md): only while the maintainer is watching this run on the dashboard, the
+ * server's answers carry "live":N, and for 20 s after each such answer the game sends a small frame
+ * every N seconds and its status every few seconds. Between reports a tiny poll every 5 s asks. */
+enum { LIVE_HOLD_SECONDS = 20, POLL_SECONDS = 5, LIVE_REPORT_SECONDS = 3, LIVE_W = POKOPIA_THUMB_MAX_W, LIVE_H = POKOPIA_THUMB_MAX_H };
+static volatile unsigned live_every, live_fps, live_h;
+static volatile time_t live_until;
+
+static void note_live(const char *answer)
+{
+    const char *live = strstr(answer, "\"live\":");
+    const long value = live ? strtol(live + 7, NULL, 10) : 0;
+    if (value >= 1 && value <= 10) {
+        live_every = (unsigned)value;
+        live_until = time(NULL) + LIVE_HOLD_SECONDS;
+        const char *fps = strstr(answer, "\"live_fps\":"), *height = strstr(answer, "\"live_h\":");
+        const long f = fps ? strtol(fps + 11, NULL, 10) : 0, h = height ? strtol(height + 9, NULL, 10) : 0;
+        live_fps = f >= 1 ? (unsigned)(f < 5 ? f : 5) : 0; /* at most 5 a second (docs/TELEMETRY.md) */
+        live_h = h >= 135 && h <= 720 ? (unsigned)h : 0;
+    }
+}
+
+static void poll_live(void)
+{
+    char body[160], answer[512];
+    const int n = snprintf(body, sizeof body, "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"%s\"}",
+                           install_id, session_id);
+    if (n > 0 && (size_t)n < sizeof body &&
+        http_post("/api/v1/poll", "application/json", body, (size_t)n, 4000, answer, sizeof answer))
+        note_live(answer);
+}
+
+/* Takes the next game frame as a thumbnail (the present thread fills it without stalling the game). */
+static bool take_thumbnail_as(bool raw)
 {
     PokopiaThumbnail *thumb = &pokopia_thumbnail;
     __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&thumb->want_raw, raw ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&thumb->requested, 1, __ATOMIC_RELEASE);
-    for (int i = 0; i < 100 && !__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE); ++i)
-        wait_ms(100);
+    for (int i = 0; i < 2000 && !__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE); ++i)
+        wait_ms(5);
     __atomic_store_n(&thumb->requested, 0, __ATOMIC_RELEASE);
-    if (!__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE))
+    return __atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE) != 0;
+}
+
+static bool take_thumbnail(void)
+{
+    return take_thumbnail_as(false);
+}
+
+#if defined(__PROSPERO__)
+extern int compress2(unsigned char *dest, unsigned long *dest_len, const unsigned char *source, unsigned long source_len,
+                     int level);
+#endif
+
+/* Live view frame: the copied frame shrunk here (not on the present thread) to at most live_h lines
+ * (720 by default), each pixel the average of four samples, then a JPEG. */
+static void send_live_frame(void)
+{
+    PokopiaThumbnail *thumb = &pokopia_thumbnail;
+    const bool ok = take_thumbnail_as(true);
+    __atomic_store_n(&thumb->want_raw, 0, __ATOMIC_RELEASE);
+    if (!ok || !thumb->raw || !thumb->raw_w || !thumb->raw_h)
+        return;
+    enum { MAX_W = 1280, MAX_H = 720 };
+    static unsigned char rgb[MAX_W * MAX_H * 3];
+    static unsigned char jpeg[MAX_W * MAX_H * 3 / 2];
+    const uint32_t source_w = thumb->raw_w, source_h = thumb->raw_h;
+    uint32_t height = live_h ? live_h : MAX_H;
+    if (height > source_h)
+        height = source_h;
+    uint32_t width = (uint32_t)((uint64_t)height * source_w / source_h) & ~1u;
+    if (width > MAX_W) {
+        width = MAX_W;
+        height = (uint32_t)((uint64_t)width * source_h / source_w);
+    }
+    if (!width || !height || height > MAX_H)
+        return;
+    const unsigned char *frame = thumb->raw;
+    const size_t red = thumb->raw_bgra ? 2 : 0, blue = thumb->raw_bgra ? 0 : 2;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t y0 = (uint32_t)(((uint64_t)y * 4 + 1) * source_h / (height * 4));
+        const uint32_t y1 = (uint32_t)(((uint64_t)y * 4 + 3) * source_h / (height * 4));
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t x0 = (uint32_t)(((uint64_t)x * 4 + 1) * source_w / (width * 4));
+            const uint32_t x1 = (uint32_t)(((uint64_t)x * 4 + 3) * source_w / (width * 4));
+            const unsigned char *a = frame + ((size_t)y0 * source_w + x0) * 4, *b = frame + ((size_t)y0 * source_w + x1) * 4;
+            const unsigned char *c = frame + ((size_t)y1 * source_w + x0) * 4, *d = frame + ((size_t)y1 * source_w + x1) * 4;
+            unsigned char *out = rgb + ((size_t)y * width + x) * 3;
+            out[0] = (unsigned char)((a[red] + b[red] + c[red] + d[red] + 2) / 4);
+            out[1] = (unsigned char)((a[1] + b[1] + c[1] + d[1] + 2) / 4);
+            out[2] = (unsigned char)((a[blue] + b[blue] + c[blue] + d[blue] + 2) / 4);
+        }
+    }
+    __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
+    const size_t size = pokopia_jpeg_encode(rgb, width, height, 55, jpeg, sizeof jpeg);
+    if (!size)
+        return;
+    char target[256];
+    snprintf(target, sizeof target,
+             "/api/v1/live?project=" PROJECT "&install=%s&session=%s&width=%u&height=%u&format=jpeg", install_id,
+             session_id, width, height);
+    char answer[256];
+    if (http_post(target, "image/jpeg", jpeg, size, 3000, answer, sizeof answer))
+        note_live(answer);
+}
+
+static void send_screenshot(void)
+{
+    PokopiaThumbnail *thumb = &pokopia_thumbnail;
+    if (!take_thumbnail())
         return;
     char target[256];
     snprintf(target, sizeof target,
@@ -478,10 +589,13 @@ static void *telemetry_main(void *unused)
     (void)unused;
     load_install_id();
     load_server();
-    time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0;
+    time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0, last_poll = 0;
+    uint64_t last_live_ms = 0;
     for (;;) {
         const time_t now = time(NULL);
-        if (!last_report || now - last_report >= (time_t)report_every) {
+        const bool live = live_until > now && !stop_reason;
+        const unsigned every = live && report_every > LIVE_REPORT_SECONDS ? LIVE_REPORT_SECONDS : report_every;
+        if (!last_report || now - last_report >= (time_t)every) {
             last_report = now;
             reporting = reporting_enabled();
             if (reporting) {
@@ -500,7 +614,19 @@ static void *telemetry_main(void *unused)
             last_shot = now;
             send_screenshot();
         }
-        wait_ms(5000);
+        if (reporting && server_ip && !live && now - last_poll >= POLL_SECONDS && now - last_report >= POLL_SECONDS) {
+            last_poll = now;
+            poll_live();
+        }
+        if (live && reporting && server_ip && first_frame) {
+            const uint64_t period = live_fps ? 1000u / live_fps : 1000u * live_every;
+            const uint64_t t = now_ms();
+            if (t - last_live_ms >= period) {
+                last_live_ms = t;
+                send_live_frame();
+            }
+        }
+        wait_ms(live ? 10 : 1000);
     }
     return NULL;
 }

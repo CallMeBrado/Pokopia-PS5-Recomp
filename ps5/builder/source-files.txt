@@ -46,6 +46,8 @@ gfx-bridge/romfs.h
 gfx-bridge/shader_cache.c
 gfx-bridge/shader_cache.h
 gfx-bridge/telemetry.c
+gfx-bridge/jpeg_encode.c
+gfx-bridge/jpeg_encode.h
 gfx-bridge/telemetry.h
 gfx-bridge/texture_upload.c
 gfx-bridge/texture_upload.h

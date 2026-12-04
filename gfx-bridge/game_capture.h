@@ -29,6 +29,13 @@ typedef struct {
     volatile int requested, ready;
     uint32_t width, height;
     unsigned char rgb[POKOPIA_THUMB_MAX_W * POKOPIA_THUMB_MAX_H * 3];
+    /* Live view: with want_raw set, the present thread only hands over the copied frame (raw, raw_w x
+     * raw_h, 4 bytes a pixel, BGRA when raw_bgra) and the reporting thread shrinks it; valid until the
+     * next request. */
+    volatile int want_raw;
+    const unsigned char *raw;
+    uint32_t raw_w, raw_h;
+    int raw_bgra;
 } PokopiaThumbnail;
 extern PokopiaThumbnail pokopia_thumbnail;
 /* The pending capture is a thumbnail: the present loop need not wait for it. */

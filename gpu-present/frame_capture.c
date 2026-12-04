@@ -381,6 +381,27 @@ static bool publish_png(const char *path, const PokopiaFrameCapture *capture)
     return !error;
 }
 
+VkResult pokopia_frame_capture_map(PokopiaFrameCapture *capture, VkFence fence, const unsigned char **frame)
+{
+    if (!capture || !capture->recorded || !fence || !frame)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult result = vkGetFenceStatus(capture->device, fence);
+    if (result != VK_SUCCESS)
+        return result;
+    capture->recorded = false;
+    if (!capture->coherent) {
+        const VkMappedMemoryRange range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = capture->memory,
+            .size = VK_WHOLE_SIZE,
+        };
+        result = vkInvalidateMappedMemoryRanges(capture->device, 1, &range);
+        if (result != VK_SUCCESS)
+            return result;
+    }
+    *frame = capture->mapped;
+    return VK_SUCCESS;
+}
+
 VkResult pokopia_frame_capture_thumbnail(PokopiaFrameCapture *capture, VkFence fence, unsigned char *rgb,
                                          uint32_t width, uint32_t height)
 {

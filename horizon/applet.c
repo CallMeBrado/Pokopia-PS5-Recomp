@@ -761,6 +761,67 @@ HznAppletReply hzn_applet_send_sync(HznApplet *applet, void *buffer, size_t size
             return svc_result(INVALID_COMBINATION);
         return reply_cmif(tls, size, true, 0, NULL);
     }
+    {
+        /* 1.2.6: commands the game may send that had no handler (any of them stopped the game),
+         * answered as Recompia does (runtime/src/services/am.cpp): nothing, or a fixed value. */
+        static const struct {
+            const char *type;
+            uint32_t command;
+            uint8_t bytes;
+            uint8_t data[8];
+        } fixed[] = {
+            { "ICommonStateGetter", 2, 8, {0} },      /* GetThisAppletKind */
+            { "ICommonStateGetter", 8, 1, {0} },      /* GetBootMode */
+            { "ICommonStateGetter", 10, 0, {0} }, { "ICommonStateGetter", 11, 0, {0} }, { "ICommonStateGetter", 12, 0, {0} },
+            { "ICommonStateGetter", 50, 1, {0} },     /* IsVrModeEnabled */
+            { "ICommonStateGetter", 51, 0, {0} }, { "ICommonStateGetter", 52, 0, {0} }, { "ICommonStateGetter", 53, 0, {0} },
+            { "ICommonStateGetter", 54, 0, {0} }, { "ICommonStateGetter", 59, 0, {0} },
+            { "ICommonStateGetter", 55, 1, {0} },     /* IsInControllerFirmwareUpdateSection */
+            { "ICommonStateGetter", 60, 8, {0x80, 0x07, 0, 0, 0x38, 0x04, 0, 0} }, /* GetDefaultDisplayResolution 1920x1080 */
+            { "ICommonStateGetter", 62, 4, {0} },     /* GetHdcpAuthenticationState */
+            { "ICommonStateGetter", 68, 4, {0} },     /* GetBuiltInDisplayType */
+            { "ICommonStateGetter", 130, 0, {0} },    /* EnableStartupLogoDisappearedMessage */
+            { "ICommonStateGetter", 300, 4, {1} },    /* GetSettingsPlatformRegion */
+            { "ICommonStateGetter", 1000, 0, {0} }, { "ICommonStateGetter", 1001, 0, {0} },
+            { "ICommonStateGetter", 1002, 1, {0} },   /* IsVrModeEnabled3d */
+            { "ISelfController", 0, 0, {0} }, { "ISelfController", 3, 0, {0} }, { "ISelfController", 4, 0, {0} },
+            { "ISelfController", 10, 0, {0} }, { "ISelfController", 41, 0, {0} }, { "ISelfController", 62, 0, {0} },
+            { "ISelfController", 63, 4, {0} },        /* GetIdleTimeDetectionExtension */
+            { "ISelfController", 68, 0, {0} },
+            { "ISelfController", 69, 1, {0} },        /* IsAutoSleepDisabled */
+            { "ISelfController", 90, 8, {0} },        /* GetAccumulatedSuspendedTickValue */
+            { "ISelfController", 100, 0, {0} }, { "ISelfController", 110, 0, {0} }, { "ISelfController", 120, 0, {0} },
+            { "ISelfController", 2100, 0, {0} }, { "ISelfController", 2200, 0, {0} }, { "ISelfController", 2300, 0, {0} },
+            { "ISelfController", 2402, 0, {0} },
+            { "IWindowController", 12, 0, {0} },      /* RejectToChangeIntoBackground */
+            { "IApplicationFunctions", 25, 8, {0} },  /* ExtendSaveData */
+            { "IApplicationFunctions", 27, 16, {0} }, /* CreateCacheStorage */
+            { "IApplicationFunctions", 34, 1, {0} },  /* SelectApplicationLicense */
+            { "IApplicationFunctions", 35, 16, {0} }, /* GetDeviceSaveDataSizeMax */
+            { "IApplicationFunctions", 40, 1, {1} },  /* NotifyRunning */
+            { "IApplicationFunctions", 50, 16, {0} }, /* GetPseudoDeviceId */
+            { "IApplicationFunctions", 65, 1, {0} },  /* IsGamePlayRecordingSupported */
+            { "IApplicationFunctions", 110, 4, {0} }, /* QueryApplicationPlayStatistics: none */
+            { "IApplicationFunctions", 121, 0, {0} }, /* ClearUserChannel */
+            { "IApplicationFunctions", 123, 4, {0xff, 0xff, 0xff, 0xff} }, /* GetPreviousProgramIndex -1 */
+            { "IAudioController", 0, 0, {0} },
+            { "IAudioController", 1, 4, {0x00, 0x00, 0x80, 0x3f} }, /* expected master volume 1.0 */
+            { "IAudioController", 2, 4, {0x00, 0x00, 0x80, 0x3f} },
+            { "IAudioController", 3, 0, {0} }, { "IAudioController", 4, 0, {0} },
+        };
+        for (size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
+            if (fixed[i].command != command || strcmp(fixed[i].type, object->type) != 0)
+                continue;
+            if (request.has_copy_handle)
+                return svc_result(INVALID_COMBINATION);
+            /* the 16-byte answers are zeros */
+            static const uint8_t zeros[16];
+            const void *data = fixed[i].bytes > sizeof fixed[i].data ? (const void *)zeros : (const void *)fixed[i].data;
+            if (!fixed[i].bytes)
+                return reply_cmif(tls, size, true, 0, NULL);
+            return svc_result(hzn_cmif_reply_data(tls, size, true, 0, data, fixed[i].bytes) ? 0 : INVALID_COMBINATION);
+        }
+    }
     if (object->type == application_functions && (command == 320 || command == 321)) {
         if (in_size != 16 || request.has_copy_handle || request.has_pid ||
             request.has_buffer_descriptors)

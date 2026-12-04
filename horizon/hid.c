@@ -62,6 +62,42 @@ static HznHidReply configure(HznHidState *state, const HznHidConfig *config, uin
     const bool ids = command == SET_SUPPORTED_IDS;
     const bool inline_word = command == SET_SUPPORTED_STYLES || command == ACTIVATE_NPAD_WITH_REVISION;
     const bool handheld = command == SET_HANDHELD_ACTIVATION_MODE;
+    {
+        /* 1.2.6: IHidServer commands the game may send that had no handler (any of them stopped
+         * the game), answered as Recompia does (runtime/src/services/hid.cpp): state the port
+         * does not model is accepted, queries get the idle answer. */
+        static const uint16_t none[] = {1, 21, 31, 32, 51, 56, 60, 61, 63, 64, 66, 67, 70, 72, 73, 75, 76, 78, 79, 81,
+                                        91, 107, 122, 123, 124, 125, 126, 127, 130, 132, 134, 204, 207, 209, 210, 212,
+                                        300, 301, 302, 303, 304, 305, 306, 307, 308, 310, 1002, 1004, 3111, 3113, 3135,
+                                        3142, 3143};
+        static const struct { uint16_t command; uint8_t bytes; uint8_t value; } fixed[] = {
+            {55, 8, 0}, {59, 8, 0}, {71, 8, 0}, {74, 8, 0}, {208, 8, 0}, {77, 4, 0}, {80, 4, 0}, {309, 4, 0},
+            {83, 1, 0}, {1003, 1, 0}, {68, 1, 0}, {82, 1, 1}, {121, 8, 0}, {131, 1, 0}, {205, 1, 1}, {211, 1, 1},
+            {400, 1, 0}, {1001, 8, 0},
+        };
+        if (request->has_copy_handle)
+            goto not_simple;
+        for (size_t i = 0; i < sizeof none / sizeof none[0]; ++i)
+            if (none[i] == command)
+                return svc_result(hzn_cmif_reply(tls, size, false, 0, NULL) ? 0 : INVALID_COMBINATION, command);
+        for (size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i)
+            if (fixed[i].command == command) {
+                uint8_t data[8] = {fixed[i].value};
+                return svc_result(hzn_cmif_reply_data(tls, size, false, 0, data, fixed[i].bytes) ? 0 : INVALID_COMBINATION,
+                                  command);
+            }
+        if (command == 101) { /* GetSupportedNpadStyleSet */
+            const uint32_t styles = state->styles;
+            return svc_result(hzn_cmif_reply_data(tls, size, false, 0, &styles, sizeof styles) ? 0 : INVALID_COMBINATION,
+                              command);
+        }
+        if (command == 129) { /* GetNpadHandheldActivationMode */
+            const uint64_t mode = state->handheld_activation_mode;
+            return svc_result(hzn_cmif_reply_data(tls, size, false, 0, &mode, sizeof mode) ? 0 : INVALID_COMBINATION,
+                              command);
+        }
+    }
+not_simple:
     if (!ids && !inline_word && !handheld && command != ACTIVATE_TOUCH_SCREEN &&
         command != ACTIVATE_NPAD && command != DEACTIVATE_NPAD)
         return (HznHidReply){.command = command};

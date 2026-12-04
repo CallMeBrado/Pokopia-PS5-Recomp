@@ -42,6 +42,11 @@ VkResult pokopia_frame_capture_save(PokopiaFrameCapture *capture, VkFence fence,
 VkResult pokopia_frame_capture_thumbnail(PokopiaFrameCapture *capture, VkFence fence, unsigned char *rgb,
                                          uint32_t width, uint32_t height);
 
+/* As thumbnail, but no work on the caller's thread: once the copy's fence has signalled, *frame
+ * points at the copied frame (extent.width * extent.height * 4 bytes, BGRA when bgra is set). It
+ * stays valid until the next capture is recorded. */
+VkResult pokopia_frame_capture_map(PokopiaFrameCapture *capture, VkFence fence, const unsigned char **frame);
+
 /* Retire any submitted copy and discard any unsubmitted recording first. */
 void pokopia_frame_capture_close(PokopiaFrameCapture *capture);
 

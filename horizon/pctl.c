@@ -146,6 +146,15 @@ HznPctlReply hzn_pctl_send_sync(HznPctl *pctl, void *buffer, size_t size)
         static const uint8_t zero[16];
         return svc_result(hzn_cmif_reply_data(tls, size, true, 0, zero, sizeof zero) ? 0 : INVALID_COMBINATION);
     }
+    /* 1.2.6: unlock and PIN requests (1201-1206) and the pairing and play-timer queries (1403, 1453):
+     * nothing is restricted on this console. No handler before, so they stopped the game. */
+    if (((command >= 1201 && command <= 1206) || command == 1403 || command == 1453) &&
+        !request.has_buffer_descriptors && !request.has_copy_handle) {
+        static const uint8_t zero[1];
+        if (command >= 1201 && command <= 1206)
+            return reply_cmif(tls, size, true, 0, NULL);
+        return svc_result(hzn_cmif_reply_data(tls, size, true, 0, zero, sizeof zero) ? 0 : INVALID_COMBINATION);
+    }
     if (command != 1)
         return boundary(command, id, service_type);
     if (in_size != 16 || request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)

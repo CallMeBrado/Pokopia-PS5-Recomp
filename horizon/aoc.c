@@ -118,6 +118,19 @@ HznAocReply hzn_aoc_send_sync(HznAoc *aoc, void *buffer, size_t size)
         return svc_result(hzn_cmif_reply_copy_handle(tls, size, false, result, handle)
                           ? 0 : INVALID_COMBINATION);
     }
+    case 6: case 7: case 11: case 12: case 200:
+        /* 1.2.6: Prepare*, Notify(Un)Mount: nothing to do with no add-on content mounted. */
+        if (request.has_copy_handle)
+            return svc_result(INVALID_COMBINATION);
+        return svc_result(hzn_cmif_reply(tls, size, false, 0, NULL) ? 0 : INVALID_COMBINATION);
+    case 9: case 13: {
+        /* 1.2.6: GetAddOnContentLostErrorCode (none), IsAddOnContentMountedForDebug (no). */
+        const uint64_t zero = 0;
+        if (request.has_copy_handle)
+            return svc_result(INVALID_COMBINATION);
+        return svc_result(hzn_cmif_reply_data(tls, size, false, 0, &zero, command == 9 ? 8 : 1)
+                          ? 0 : INVALID_COMBINATION);
+    }
     default:
         return boundary(command);
     }

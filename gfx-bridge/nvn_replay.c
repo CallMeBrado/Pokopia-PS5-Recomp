@@ -4015,6 +4015,29 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
         return record_depth_clear(replay, x, float_args);
     if (!strcmp(name, "nvnCommandBufferBarrier"))
         return record_barrier(replay, x);
+    /* 1.2.6: calls the game makes (Recompia's NVN2 table, main_use = used) that had no handler, so
+     * any of them would have stopped the game. Debug groups and the tile size have no effect
+     * here; transform feedback (capturing vertex output) is not replayed, and like other
+     * unmodelled commands it is skipped with its command memory charged. */
+    if (!strcmp(name, "nvnCommandBufferPushDebugGroupGraphics") || !strcmp(name, "nvnCommandBufferPushDebugGroupCompute") ||
+        !strcmp(name, "nvnCommandBufferPopDebugGroupGraphics") || !strcmp(name, "nvnCommandBufferPopDebugGroupCompute") ||
+        !strcmp(name, "nvnCommandBufferSetTiledCacheTileSize") ||
+        !strcmp(name, "nvnCommandBufferBeginTransformFeedback") || !strcmp(name, "nvnCommandBufferEndTransformFeedback") ||
+        !strcmp(name, "nvnCommandBufferBindTransformFeedbackBuffer") ||
+        !strcmp(name, "nvnCommandBufferDrawTransformFeedback")) {
+        Recording *r = *find_recording(replay, x[0]);
+        if (!r)
+            return NVN_FRONT_INVALID_GUEST;
+        if (strstr(name, "TransformFeedback"))
+            note_skip(strstr(name, "Draw") ? "DrawTransformFeedback skipped (not replayed)"
+                                           : "transform feedback state skipped (not replayed)");
+        const size_t bytes = strstr(name, "Draw") ? 16 : strstr(name, "Bind") ? 16 : 8;
+        if (!charge_recording(replay, r, bytes, 0))
+            return NVN_FRONT_BOUNDARY;
+        if (strstr(name, "Draw"))
+            ++skip_counts[SKIP_RECORD];
+        return NVN_FRONT_HANDLED;
+    }
     if (!strcmp(name, "nvnCommandBufferSetTiledCacheAction"))
         return disable_tiled_cache(replay, x);
     if (!strcmp(name, "nvnCommandBufferSetStencilValueMask"))

@@ -265,10 +265,13 @@ static void port_settings_once(void)
  * frame instead. Its delta time stays measured, so the game's speed is right
  * at any rate. Uncapped is 1000 (a 1 ms period: no wait); the display's
  * refresh (FIFO) is then the limit. debug/framecap overrides the menu. */
+/* 1.2.6, Uncapped: the event hold (uncapped_frame below) keeps the game at 60 while it is set. */
+static volatile bool uncapped_hold;
+
 uint32_t pokopia_frame_limit_bits(void)
 {
     const unsigned cap = active_frame_cap();
-    const float fps = cap == 30 ? 30.0f : cap == 0 ? 1000.0f : 60.0f;
+    const float fps = cap == 30 ? 30.0f : cap == 0 ? (uncapped_hold ? 60.0f : 1000.0f) : 60.0f;
     uint32_t bits;
     memcpy(&bits, &fps, sizeof bits);
     return bits;
@@ -2664,8 +2667,58 @@ static void fix_terrain_copy(const Ctx *context, uint32_t width, uint32_t height
     }
 }
 
+/* 1.2.6: Uncapped frame rate (the approach of Recompia's pkp_frame_rate.cpp, at sites the lift already has).
+ * Camera turn (0x7100087d30, in the follow camera's update, inside the branch that runs only while the player may
+ * turn the camera): when it has not run for 200 ms the game is in an event, a dialogue, a menu or a loading screen.
+ * The game's scripted events were built for a frame step of exactly 1.0 (above 60 fps DJ Rotom's mood 100 scene
+ * never finishes) and loading screens fast-forward, so the frame limiter holds 60 from then until 1.5 s after the
+ * camera can turn again. Frame step (0x7100bfc4fc, s0 the multiplier, s8 the frame time): the game turns the frame
+ * time into a step in 60 Hz units clamped to [1, 3], so above 60 fps the world ran too fast; in free play, while
+ * frames really run above 60 (an average above 64 fps, back below 62), a short frame counts as dt * 60 (at least
+ * 1/8). At a cap of 60 or 30 nothing changes. */
+static volatile uint64_t camera_turn_ns;
+static uint64_t hold_until_ns;
+static float uncapped_avg_dt = 1.0f / 60.0f;
+static bool uncapped_above60;
+
+static void uncapped_frame(Ctx *context)
+{
+    if (active_frame_cap() != 0) {
+        uncapped_hold = false;
+        uncapped_above60 = false;
+        return;
+    }
+    const uint64_t now = stat_now_ns(), turn = camera_turn_ns;
+    if (!turn || now - turn > UINT64_C(200000000))
+        hold_until_ns = now + UINT64_C(1500000000);
+    const bool hold = now < hold_until_ns;
+    if (hold != uncapped_hold) {
+        static unsigned logged;
+        if (++logged <= 40) {
+            fprintf(probe_log, "Uncapped: %s\n", hold ? "held at 60 fps (event, menu or loading)" : "free");
+            fflush(probe_log);
+        }
+        uncapped_hold = hold;
+    }
+    const float dt = context->v[8].f[0];
+    if (dt > 0.0f)
+        uncapped_avg_dt += ((dt < 0.1f ? dt : 0.1f) - uncapped_avg_dt) * 0.0625f;
+    uncapped_above60 = uncapped_avg_dt < (uncapped_above60 ? 1.0f / 62.0f : 1.0f / 64.0f);
+    /* the game's own rule keeps 1.0 within 1.5 ms of 1/60 s; only shorter frames change */
+    if (!hold && uncapped_above60 && dt > 0.0f && dt < 1.0f / 60.0f - 0.0015152f)
+        context->v[0].f[0] = dt * 60.0f > 0.125f ? dt * 60.0f : 0.125f;
+}
+
 int nx_site_midhook(Ctx *context, uint64_t address)
 {
+    if (address == UINT64_C(0x7100087d30)) {
+        camera_turn_ns = stat_now_ns();
+        return 0;
+    }
+    if (address == UINT64_C(0x7100bfc4fc)) {
+        uncapped_frame(context);
+        return 0;
+    }
     if (address != UINT64_C(0x71017b50ac) && address != UINT64_C(0x71017b5254) &&
         address != UINT64_C(0x71017b6c98) && address != UINT64_C(0x710073d824))
         return 0;

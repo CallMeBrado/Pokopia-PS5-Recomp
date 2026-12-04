@@ -248,6 +248,15 @@ NvnFrontReplyKind nvn_window_dispatch(NvnWindowBridge *bridge, const char *name,
         return crop_window(bridge, true, x);
     if (strcmp(name, "nvnWindowGetCrop") == 0)
         return crop_window(bridge, false, x);
+    if (strcmp(name, "nvnWindowSetPresentInterval") == 0) {
+        /* 1.2.6: the game may change the interval of a live window. The port paces frames
+         * itself (frame cap, display refresh); the value is kept for the matching Get. */
+        Window *window = *find_window(&bridge->windows, x[0]);
+        if (!window)
+            return NVN_FRONT_INVALID_GUEST;
+        window->info.present_interval = (uint32_t)x[1];
+        return NVN_FRONT_HANDLED;
+    }
     if (strcmp(name, "nvnWindowGetPresentInterval") == 0) {
         Window *window = *find_window(&bridge->windows, x[0]);
         if (!window)

@@ -289,6 +289,18 @@ static HznTimeReply clock_command(HznTime *time, int slot, uint32_t command, siz
         const int64_t zero = 0;
         return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &zero, sizeof zero) ? 0 : INVALID_COMBINATION);
     }
+    if (command == 100 || command == 101 || command == 102) {
+        /* 1.2.6: GetRtcValue (seconds), IsRtcResetDetected (no), GetSetupResultValue (success);
+         * no handler before, so any of them stopped the game. */
+        int64_t value = 0;
+        size_t bytes = command == 100 ? 8 : command == 101 ? 1 : 4;
+        if (command == 100) {
+            SteadyClockTimePoint point;
+            steady_point(&point);
+            memcpy(&value, &point, sizeof value); /* the time point's seconds come first */
+        }
+        return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &value, bytes) ? 0 : INVALID_COMBINATION);
+    }
     (void)in_size;
     return boundary(command, time->clock_ids[slot], "ISteadyClock");
 }

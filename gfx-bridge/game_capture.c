@@ -93,6 +93,18 @@ VkResult pokopia_game_capture_finish(PokopiaGameCapture *capture, const PokopiaP
     if (pokopia_game_capture_is_thumbnail(capture)) {
         PokopiaThumbnail *thumb = &pokopia_thumbnail;
         const VkExtent2D extent = capture->readback.extent;
+        if (__atomic_load_n(&thumb->want_raw, __ATOMIC_ACQUIRE)) {
+            const unsigned char *frame = NULL;
+            result = pokopia_frame_capture_map(&capture->readback, capture->pending_fence, &frame);
+            if (result == VK_SUCCESS) {
+                thumb->raw = frame;
+                thumb->raw_w = extent.width;
+                thumb->raw_h = extent.height;
+                thumb->raw_bgra = capture->readback.bgra;
+                __atomic_store_n(&thumb->ready, 1, __ATOMIC_RELEASE);
+            }
+            goto thumbnail_done;
+        }
         uint32_t width = POKOPIA_THUMB_MAX_W < extent.width ? POKOPIA_THUMB_MAX_W : extent.width;
         uint32_t height = (uint32_t)((uint64_t)width * extent.height / (extent.width ? extent.width : 1));
         if (height > POKOPIA_THUMB_MAX_H) {
@@ -109,6 +121,7 @@ VkResult pokopia_game_capture_finish(PokopiaGameCapture *capture, const PokopiaP
     } else {
         result = pokopia_frame_capture_save(&capture->readback, capture->pending_fence, capture->path);
     }
+thumbnail_done:
     if (!capture->readback.recorded) {
         capture->pending_present = NULL;
         capture->pending_fence = VK_NULL_HANDLE;

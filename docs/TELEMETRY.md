@@ -9,7 +9,7 @@ off, starting with the next report. You can also set `anonymous_logs = 0` in
 ## What is sent
 
 Regularly while the game runs, once a minute by default (the server can set anywhere from every
-15 seconds to every 15 minutes):
+5 seconds to every 15 minutes):
 
 - A random install ID, made on your console the first time and kept in `/data/pokopia/install-id.txt`.
   It is not linked to your console, account or PSN ID. Delete the file to get a new one.
@@ -24,9 +24,15 @@ Regularly while the game runs, once a minute by default (the server can set anyw
   contain your PSN name, account details or network information.
 
 While you play, a small screenshot of the game (at most 480 × 360 pixels), every five minutes by
-default (the server can set every minute to every hour, or none). It
+default (the server can set every 15 seconds to every hour, or none). It
 is copied silently from a frame already on its way to the screen: nothing appears on screen and
 the game does not pause.
+
+Live view (from the next update after 1.2.5): while the maintainer is watching your game on the
+reports page, and only then, the game sends a low-quality picture of the game (at most 1280 × 720 pixels, as JPEG) at most
+5 times a second, and its status every few seconds. To know when someone is watching, the game asks
+the server every five seconds with a tiny request. These live pictures are kept in the server's
+memory only and never saved. The game stops 20 seconds after the maintainer stops watching.
 
 If the game crashes or you close it, one last report says so, with the end of the log.
 
