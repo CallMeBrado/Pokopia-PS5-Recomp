@@ -69,6 +69,12 @@ typedef struct {
     bool menu_coherent, menu_visible;
     uint32_t menu_width, menu_height;
     bool fps_hidden, overlay_hidden;
+    /* A notice band from the reports' server (gfx-bridge/telemetry.c), top centre while visible. */
+    VkBuffer notice_buffer;
+    VkDeviceMemory notice_memory;
+    void *notice_pixels;
+    bool notice_coherent, notice_visible;
+    uint32_t notice_width, notice_height;
     /* R96: the title screen's "PlayStation Edition" banner (ps_banner.h),
      * blended into the FSR output at (banner_x, banner_y) while banner_alpha
      * is above zero. Built on first use. */
@@ -112,6 +118,10 @@ VkResult pokopia_live_present_keyboard_flush(PokopiaLivePresent *live);
 VkResult pokopia_live_present_menu_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
     uint8_t **pixels, bool *bgra);
 VkResult pokopia_live_present_menu_flush(PokopiaLivePresent *live);
+/* The notice band's pixels, as the menu's (sized once). */
+VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
+    uint8_t **pixels, bool *bgra);
+VkResult pokopia_live_present_notice_flush(PokopiaLivePresent *live);
 
 /* The caller supplies a completed render serial belonging to this image, an
  * exclusive single-sample 2D color image with TRANSFER_SRC usage. The stages

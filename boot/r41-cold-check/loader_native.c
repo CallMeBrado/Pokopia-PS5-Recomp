@@ -4298,6 +4298,15 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     live_output.overlay_hidden = !pokopia_settings.debug_info;
     if (!live_output.overlay_hidden)
         refresh_live_overlay(&frame, fps);
+    {
+        /* The update check answered (Port settings > Updates): draw the menu again if it is open. */
+        static unsigned update_seen;
+        const unsigned update_seq = __atomic_load_n(&pokopia_update_seq, __ATOMIC_ACQUIRE);
+        if (update_seq != update_seen) {
+            update_seen = update_seq;
+            atomic_store_explicit(&menu_dirty, true, memory_order_release);
+        }
+    }
     if (atomic_exchange_explicit(&menu_dirty, false, memory_order_acq_rel) && live_output.present) {
         pthread_mutex_lock(&pad_mutex);
         const PokopiaMenu menu = port_menu;
@@ -4306,7 +4315,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1538 / 1600; /* ten rows */
+        const uint32_t menu_h = menu_w * 1656 / 1600; /* eleven rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -4316,6 +4325,33 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         }
     }
 #if defined(__PROSPERO__)
+    {
+        /* Notices from the reports' server (an update is out, or a message): a band at the top for 8 s. */
+        static unsigned notice_seen;
+        static uint64_t notice_until_ms;
+        const unsigned seq = __atomic_load_n(&pokopia_notice_seq, __ATOMIC_ACQUIRE);
+        const uint64_t now_ms = stat_now_ns() / 1000000u;
+        if (seq != notice_seen && live_output.present) {
+            notice_seen = seq;
+            uint8_t *notice_pixels = NULL;
+            bool notice_bgra = false;
+            const uint32_t notice_w = live_output.present->extent.width * 1600 / 3840;
+            const uint32_t notice_h = notice_w * 150 / 1600;
+            char text[sizeof pokopia_notice_text];
+            memcpy(text, pokopia_notice_text, sizeof text);
+            text[sizeof text - 1] = '\0';
+            if (pokopia_live_present_notice_pixels(&live_output, notice_w, notice_h, &notice_pixels, &notice_bgra) == VK_SUCCESS) {
+                pokopia_notice_draw(text, notice_pixels, notice_w, notice_h, notice_bgra);
+                pokopia_live_present_notice_flush(&live_output);
+                live_output.notice_visible = true;
+                notice_until_ms = now_ms + 8000;
+                fprintf(probe_log, "Notice shown: %s\n", text);
+                fflush(probe_log);
+            }
+        }
+        if (live_output.notice_visible && now_ms > notice_until_ms)
+            live_output.notice_visible = false;
+    }
     {
         /* R96: "PlayStation Edition" under the logo while the title screen's logo
          * texture is being drawn, fading in and out (FSR output path). */

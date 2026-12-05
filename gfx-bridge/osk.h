@@ -48,7 +48,8 @@ void pokopia_osk_draw(const PokopiaOsk *osk, uint8_t *pixels, unsigned width, un
 
 enum {
     POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_CAP,
-    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
+    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_UPDATES,
+    POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
 };
 
 typedef struct {
@@ -58,6 +59,8 @@ typedef struct {
     uint64_t next_repeat_ms;
     bool notice;       /* the "applies next launch" pop-up is showing; any button closes it */
     bool notice_shown; /* it was shown in this opening of the menu (once is enough) */
+    bool updates;      /* the Updates page is showing (A on Updates); B goes back to the list */
+    unsigned scroll;   /* the Updates page's first line of notes */
 } PokopiaMenu;
 
 typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED } PokopiaMenuState;
@@ -70,5 +73,7 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
                                     uint64_t now_ms, bool *changed);
 /* Draws the whole panel (width x height, 4-byte pixels, B,G,R,A when bgra). */
 void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
+/* A notice band (width x height, for the top of the screen), text in ASCII. */
+void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
 
 #endif

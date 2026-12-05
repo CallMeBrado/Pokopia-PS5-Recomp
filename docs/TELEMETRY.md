@@ -36,6 +36,13 @@ memory only and never saved. The game stops 20 seconds after the maintainer stop
 
 If the game crashes or you close it, one last report says so, with the end of the log.
 
+Updates and notices (from 1.2.7): every 30 minutes the game asks the same server for the newest
+release, sending only the project name and the port version (no IDs). The server reads the release
+and its notes from GitHub, and **Port settings > Updates** shows them. The answers to the reports
+can also carry a short notice, shown for a few seconds at the top of the screen. For example, the
+server sends one when a newer version is out. While **Send anonymous logs** is off, the game does
+not check for updates either, and the Updates page says so.
+
 ## What is not sent or kept
 
 No console serial, PSN name, account ID, IP address or other network details, saves, or anything

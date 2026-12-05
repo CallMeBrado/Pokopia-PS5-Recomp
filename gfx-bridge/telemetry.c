@@ -471,8 +471,55 @@ enum { LIVE_HOLD_SECONDS = 20, POLL_SECONDS = 5, LIVE_REPORT_SECONDS = 3, LIVE_W
 static volatile unsigned live_every, live_fps, live_h;
 static volatile time_t live_until;
 
+/* A notice in the server's answer ("notice":"text","notice_id":N): shown once per run of the game for
+ * each id (pokopia_notice_text, read by the present loop). Text is kept to printable ASCII. */
+char pokopia_notice_text[128];
+volatile unsigned pokopia_notice_seq;
+
+static void note_notice(const char *answer)
+{
+    static long shown[8];
+    static unsigned shown_count;
+    const char *id_at = strstr(answer, "\"notice_id\":");
+    const char *text_at = strstr(answer, "\"notice\":");
+    if (!id_at || !text_at)
+        return;
+    const char *start = text_at + 9; /* past "notice": */
+    while (*start == ' ')
+        ++start;
+    if (*start != '"')
+        return;
+    ++start; /* the text itself */
+    const long id = strtol(id_at + 12, NULL, 10);
+    if (id <= 0)
+        return;
+    for (unsigned i = 0; i < shown_count && i < 8; ++i)
+        if (shown[i] == id)
+            return;
+    char text[sizeof pokopia_notice_text];
+    size_t n = 0;
+    for (const char *p = start; *p && *p != '"' && n + 1 < sizeof text; ++p) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            if (*p == 'u') { /* a JSON unicode escape: not drawable here */
+                p += (p[1] && p[2] && p[3] && p[4]) ? 4 : 0;
+                text[n++] = '?';
+                continue;
+            }
+        }
+        text[n++] = (*p >= 32 && *p < 127) ? *p : '?';
+    }
+    text[n] = '\0';
+    if (!n)
+        return;
+    shown[shown_count++ % 8] = id;
+    memcpy(pokopia_notice_text, text, n + 1);
+    __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+}
+
 static void note_live(const char *answer)
 {
+    note_notice(answer);
     const char *live = strstr(answer, "\"live\":");
     const long value = live ? strtol(live + 7, NULL, 10) : 0;
     if (value >= 1 && value <= 10) {
@@ -483,6 +530,79 @@ static void note_live(const char *answer)
         live_fps = f >= 1 ? (unsigned)(f < 5 ? f : 5) : 0; /* at most 5 a second (docs/TELEMETRY.md) */
         live_h = h >= 135 && h <= 720 ? (unsigned)h : 0;
     }
+}
+
+/* --- updates: the newest release and its notes, for Port settings > Updates ----------------------------
+ * Asked of the same server (which reads GitHub's releases; the game cannot do TLS). Only the project and
+ * this port's version are sent, no IDs, and only while "Send anonymous logs" is on (nothing is sent while
+ * it is off, docs/TELEMETRY.md). */
+char pokopia_update_latest[24];
+char pokopia_update_notes[2600];
+volatile unsigned pokopia_update_state;
+volatile unsigned pokopia_update_seq;
+const char pokopia_port_version[] = POKOPIA_PORT_VERSION;
+
+/* Copies the JSON string after "key": into out (escapes undone, other text as '?'); false if missing. */
+static bool json_string(const char *json, const char *key, char *out, size_t room)
+{
+    char pattern[32];
+    snprintf(pattern, sizeof pattern, "\"%s\":", key);
+    const char *p = strstr(json, pattern);
+    if (!p)
+        return false;
+    p += strlen(pattern);
+    while (*p == ' ')
+        ++p;
+    if (*p++ != '"')
+        return false;
+    size_t n = 0;
+    for (; *p && *p != '"' && n + 1 < room; ++p) {
+        char ch = *p;
+        if (ch == '\\' && p[1]) {
+            ch = *++p;
+            if (ch == 'n')
+                ch = '\n';
+            else if (ch == 't')
+                ch = ' ';
+            else if (ch == 'u') {
+                p += (p[1] && p[2] && p[3] && p[4]) ? 4 : 0;
+                ch = '?';
+            }
+        }
+        out[n++] = (ch == '\n' || (ch >= 32 && ch < 127)) ? ch : '?';
+    }
+    out[n] = '\0';
+    return true;
+}
+
+/* True when the server answered (up to date or not). */
+static bool check_update(void)
+{
+    static char answer[6144];
+    char body[128], latest[sizeof pokopia_update_latest];
+    const int n = snprintf(body, sizeof body, "{\"project\":\"" PROJECT "\",\"version\":\"%s\"}", POKOPIA_PORT_VERSION);
+    if (n <= 0 || (size_t)n >= sizeof body ||
+        !http_post("/api/v1/release", "application/json", body, (size_t)n, 6000, answer, sizeof answer) ||
+        !json_string(answer, "latest", latest, sizeof latest) || !latest[0]) {
+        const unsigned was = __atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE);
+        if (was != POKOPIA_UPDATE_CURRENT && was != POKOPIA_UPDATE_AVAILABLE && was != POKOPIA_UPDATE_FAILED) {
+            __atomic_store_n(&pokopia_update_state, POKOPIA_UPDATE_FAILED, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&pokopia_update_seq, 1, __ATOMIC_RELEASE);
+        }
+        return false;
+    }
+    const char *flag = strstr(answer, "\"update\":");
+    const unsigned state = flag && strtol(flag + 9, NULL, 10) == 1 ? POKOPIA_UPDATE_AVAILABLE : POKOPIA_UPDATE_CURRENT;
+    const unsigned old = __atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE);
+    if ((old == POKOPIA_UPDATE_CURRENT || old == POKOPIA_UPDATE_AVAILABLE) && !strcmp(latest, pokopia_update_latest))
+        return true; /* nothing new: leave the text the menu may be drawing alone */
+    __atomic_store_n(&pokopia_update_state, POKOPIA_UPDATE_CHECKING, __ATOMIC_RELEASE);
+    snprintf(pokopia_update_latest, sizeof pokopia_update_latest, "%s", latest);
+    if (!json_string(answer, "notes", pokopia_update_notes, sizeof pokopia_update_notes))
+        pokopia_update_notes[0] = '\0';
+    __atomic_store_n(&pokopia_update_state, state, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&pokopia_update_seq, 1, __ATOMIC_RELEASE);
+    return true;
 }
 
 static void poll_live(void)
@@ -565,7 +685,7 @@ static void send_live_frame(void)
     snprintf(target, sizeof target,
              "/api/v1/live?project=" PROJECT "&install=%s&session=%s&width=%u&height=%u&format=jpeg", install_id,
              session_id, width, height);
-    char answer[256];
+    char answer[512];
     if (http_post(target, "image/jpeg", jpeg, size, 3000, answer, sizeof answer))
         note_live(answer);
 }
@@ -589,7 +709,7 @@ static void *telemetry_main(void *unused)
     (void)unused;
     load_install_id();
     load_server();
-    time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0, last_poll = 0;
+    time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0, last_poll = 0, next_update = 0;
     uint64_t last_live_ms = 0;
     for (;;) {
         const time_t now = time(NULL);
@@ -606,6 +726,19 @@ static void *telemetry_main(void *unused)
                 if (server_ip)
                     report();
             }
+        }
+        if (!reporting) {
+            /* reports are off: so is the update check (and it runs as soon as they are back on) */
+            if (__atomic_exchange_n(&pokopia_update_state, POKOPIA_UPDATE_OFF, __ATOMIC_ACQ_REL) != POKOPIA_UPDATE_OFF)
+                __atomic_add_fetch(&pokopia_update_seq, 1, __ATOMIC_RELEASE);
+            next_update = 0;
+        } else if (now >= next_update) {
+            /* the update check: every 30 minutes, or 2 minutes after it could not reach the server */
+            if (!server_ip && now - last_resolve >= 60) {
+                last_resolve = now;
+                resolve();
+            }
+            next_update = now + (server_ip && check_update() ? 1800 : 120);
         }
         if (pokopia_telemetry_frames && !first_frame)
             first_frame = now;

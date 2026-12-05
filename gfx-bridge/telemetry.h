@@ -26,6 +26,22 @@ extern volatile double pokopia_telemetry_fps;
 /* The GPU the graphics driver reports (vk_adapter.c): sent with the console model. */
 void pokopia_telemetry_set_gpu(const char *name, uint32_t vendor_id, uint32_t device_id);
 
+/* The newest notice from the server (ASCII); pokopia_notice_seq changes when a new one should show. */
+extern char pokopia_notice_text[128];
+extern volatile unsigned pokopia_notice_seq;
+
+/* Port settings > Updates: the newest release on GitHub (asked of the reports' server with only the
+ * project and version, while "Send anonymous logs" is on). State: checking, up to date, update
+ * available, could not check, or off (reports are off, so nothing is asked); the text is valid once
+ * the state is current or available. pokopia_update_seq changes whenever the state does. */
+enum { POKOPIA_UPDATE_CHECKING, POKOPIA_UPDATE_CURRENT, POKOPIA_UPDATE_AVAILABLE, POKOPIA_UPDATE_FAILED,
+       POKOPIA_UPDATE_OFF };
+extern char pokopia_update_latest[24];
+extern char pokopia_update_notes[2600];
+extern volatile unsigned pokopia_update_state;
+extern volatile unsigned pokopia_update_seq;
+extern const char pokopia_port_version[];
+
 /* The game stopped (loader_native.c stop): reported as "stopped" with the reason. */
 void pokopia_telemetry_stopped(const char *reason);
 

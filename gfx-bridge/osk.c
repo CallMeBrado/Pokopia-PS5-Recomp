@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "osk.h"
 #include "osk_font.h"
+#include "telemetry.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -506,9 +507,113 @@ static void menu_change(PokopiaMenu *menu, int step)
     case POKOPIA_MENU_LOGS:
         v->anonymous_logs = !v->anonymous_logs;
         break;
+    case POKOPIA_MENU_UPDATES:
+        if (step > 0) { /* A or Right opens the page */
+            menu->updates = true;
+            menu->scroll = 0;
+        }
+        break;
     default:
         break;
     }
+}
+
+/* --- the Updates page's release notes, word-wrapped. Laid out in the 1600-wide panel's units at
+ * NOTES_SCALE and drawn scaled, so input (scrolling) and drawing agree on the lines. */
+enum { NOTES_MAX_LINES = 160, NOTES_VISIBLE = 13 };
+#define NOTES_SCALE 0.52f
+#define NOTES_ROOM 1300
+
+typedef struct {
+    const char *start;
+    unsigned length;
+    bool indent; /* a list item's second and later lines */
+} NotesLine;
+
+static int span_width(const char *text, size_t length, float scale)
+{
+    float w = 0;
+    for (size_t i = 0; i < length; ++i)
+        if (text[i] >= 32 && text[i] < 127)
+            w += osk_glyphs[text[i] - 32].advance * scale;
+    return (int)w;
+}
+
+static unsigned notes_lines(NotesLine *lines)
+{
+    const char *notes = pokopia_update_notes;
+    const int indent = span_width("- ", 2, NOTES_SCALE);
+    unsigned count = 0;
+    while (*notes && count < NOTES_MAX_LINES) {
+        const char *end = strchr(notes, '\n');
+        if (!end)
+            end = notes + strlen(notes);
+        if (end == notes) { /* a blank line between paragraphs */
+            lines[count++] = (NotesLine){notes, 0, false};
+        }
+        const char *at = notes;
+        bool first = true;
+        while (at < end && count < NOTES_MAX_LINES) {
+            const bool hanging = !first && notes[0] == '-' && notes[1] == ' ';
+            const int room = NOTES_ROOM - (hanging ? indent : 0);
+            const char *cut = at, *p = at;
+            while (p < end) { /* take whole words while they fit */
+                const char *word_end = p;
+                while (word_end < end && *word_end != ' ')
+                    ++word_end;
+                if (span_width(at, (size_t)(word_end - at), NOTES_SCALE) > room && cut > at)
+                    break;
+                cut = word_end;
+                p = word_end;
+                while (p < end && *p == ' ')
+                    ++p;
+                if (span_width(at, (size_t)(cut - at), NOTES_SCALE) > room)
+                    break; /* one word longer than the line: it gets the line to itself */
+            }
+            lines[count++] = (NotesLine){at, (unsigned)(cut - at), hanging};
+            at = cut;
+            while (at < end && *at == ' ')
+                ++at;
+            first = false;
+        }
+        notes = *end ? end + 1 : end;
+    }
+    return count;
+}
+
+static unsigned notes_last_scroll(void)
+{
+    if (__atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE) != POKOPIA_UPDATE_AVAILABLE)
+        return 0;
+    static NotesLine lines[NOTES_MAX_LINES];
+    const unsigned count = notes_lines(lines);
+    return count > NOTES_VISIBLE ? count - NOTES_VISIBLE : 0;
+}
+
+/* A thick antialiased-enough stroke from (x0, y0) to (x1, y1): discs along the line. */
+static void stroke(const Canvas *c, int x0, int y0, int x1, int y1, int r, Color color)
+{
+    const int dx = x1 - x0, dy = y1 - y0;
+    const int steps = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+    for (int t = 0; t <= steps; ++t) {
+        const int cx = x0 + (steps ? dx * t / steps : 0), cy = y0 + (steps ? dy * t / steps : 0);
+        for (int j = -r; j <= r; ++j)
+            for (int i = -r; i <= r; ++i)
+                if (i * i + j * j <= r * r)
+                    put(c, cx + i, cy + j, color, 255);
+    }
+}
+
+static void disc(const Canvas *c, int cx, int cy, int r, Color color)
+{
+    for (int j = -r - 1; j <= r + 1; ++j)
+        for (int i = -r - 1; i <= r + 1; ++i) {
+            const float d = (float)(i * i + j * j);
+            if (d <= (float)(r * r))
+                put(c, cx + i, cy + j, color, 255);
+            else if (d <= (float)((r + 1) * (r + 1)))
+                put(c, cx + i, cy + j, color, 128);
+        }
 }
 
 PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_t previous, int lx, int ly,
@@ -527,6 +632,36 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
+        return POKOPIA_MENU_OPEN;
+    }
+    if (menu->updates) {
+        /* The Updates page: Up/Down scroll the notes, A or B goes back, OPTIONS or the touch pad close. */
+        if (pressed & (POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
+            return POKOPIA_MENU_CLOSED;
+        if (pressed & (POKOPIA_OSK_A | POKOPIA_OSK_B)) {
+            menu->updates = false;
+            menu->next_repeat_ms = now_ms + 380;
+            *changed = true;
+            return POKOPIA_MENU_OPEN;
+        }
+        int dy = 0;
+        if ((buttons & POKOPIA_OSK_UP) || ly > 16000)
+            dy = -1;
+        else if ((buttons & POKOPIA_OSK_DOWN) || ly < -16000)
+            dy = 1;
+        if (dy) {
+            const bool fresh = dy != menu->held_dy;
+            if (fresh || now_ms >= menu->next_repeat_ms) {
+                const unsigned last = notes_last_scroll();
+                const unsigned next = dy < 0 ? (menu->scroll ? menu->scroll - 1 : 0)
+                                             : (menu->scroll < last ? menu->scroll + 1 : last);
+                *changed = next != menu->scroll;
+                menu->scroll = next;
+                menu->next_repeat_ms = now_ms + (fresh ? 380 : 120);
+            }
+        }
+        menu->held_dx = 0;
+        menu->held_dy = dy;
         return POKOPIA_MENU_OPEN;
     }
     if (pressed & (POKOPIA_OSK_B | POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
@@ -593,9 +728,101 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return buffer;
     case POKOPIA_MENU_LOGS:
         return v->anonymous_logs ? "On" : "Off";
+    case POKOPIA_MENU_UPDATES:
+        switch (__atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE)) {
+        case POKOPIA_UPDATE_CURRENT:
+            return "Up to date";
+        case POKOPIA_UPDATE_AVAILABLE:
+            snprintf(buffer, size, "%s available", pokopia_update_latest);
+            return buffer;
+        case POKOPIA_UPDATE_FAILED:
+            return "Can't check";
+        case POKOPIA_UPDATE_OFF:
+            return "Off";
+        default:
+            return "Checking...";
+        }
     default:
         return "";
     }
+}
+
+/* Port settings > Updates: a check mark when this is the newest version, else the new version and
+ * its release notes (scrolled with Up/Down). Drawn below the header band, panel already filled. */
+static void updates_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, int border, int head)
+{
+    const Color white = {255, 255, 255}, ink = {52, 54, 64}, muted = {110, 114, 126}, box = {247, 248, 250},
+                green = {38, 166, 91}, accent = {0, 140, 230}, band = {38, 52, 128};
+    const int width = (int)c->width, height = (int)c->height;
+    const int top = border + head, x = (int)(60 * s), w = width - 2 * x;
+    const unsigned state = __atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE);
+    char line[160];
+    if (state == POKOPIA_UPDATE_AVAILABLE) {
+        snprintf(line, sizeof line, "Version %s is available", pokopia_update_latest);
+        draw_text(c, x, top + (int)(110 * s), line, 0.85f * s, band);
+        snprintf(line, sizeof line, "You have %s. Update Pokopia (PS5) in RecompStore.", pokopia_port_version);
+        draw_text(c, x, top + (int)(180 * s), line, 0.55f * s, ink);
+        const int bx = x, by = top + (int)(230 * s), bw = w, bh = height - by - (int)(140 * s);
+        round_rect(c, bx, by, bw, bh, (int)(16 * s), box);
+        draw_text(c, bx + (int)(40 * s), by + (int)(70 * s), "What's new", 0.62f * s, accent);
+        static NotesLine lines[NOTES_MAX_LINES];
+        const unsigned count = notes_lines(lines);
+        const unsigned last = count > NOTES_VISIBLE ? count - NOTES_VISIBLE : 0;
+        const unsigned first = menu->scroll < last ? menu->scroll : last;
+        const int line_h = (int)(66 * s), indent = (int)((float)span_width("- ", 2, NOTES_SCALE) * s);
+        int y = by + (int)(150 * s);
+        for (unsigned i = first; i < count && i < first + NOTES_VISIBLE; ++i, y += line_h) {
+            const unsigned n = lines[i].length < sizeof line - 1 ? lines[i].length : (unsigned)sizeof line - 1;
+            memcpy(line, lines[i].start, n);
+            line[n] = '\0';
+            draw_text(c, bx + (int)(40 * s) + (lines[i].indent ? indent : 0), y, line, NOTES_SCALE * s, ink);
+        }
+        if (!count)
+            draw_text(c, bx + (int)(40 * s), y, "No notes for this version.", NOTES_SCALE * s, muted);
+        if (first > 0)
+            draw_text(c, bx + bw - (int)(40 * s) - text_width("More above", 0.45f * s), by + (int)(66 * s),
+                      "More above", 0.45f * s, muted);
+        if (first < last)
+            draw_text(c, bx + bw - (int)(40 * s) - text_width("More below", 0.45f * s), by + bh - (int)(24 * s),
+                      "More below", 0.45f * s, muted);
+    } else {
+        const int cy = top + (height - top) / 2 - (int)(150 * s), cx = width / 2;
+        if (state == POKOPIA_UPDATE_CURRENT) {
+            const int r = (int)(110 * s);
+            disc(c, cx, cy, r, green);
+            const int t = (int)(13 * s) + 1;
+            stroke(c, cx - r * 45 / 100, cy + r * 2 / 100, cx - r * 12 / 100, cy + r * 36 / 100, t, white);
+            stroke(c, cx - r * 12 / 100, cy + r * 36 / 100, cx + r * 50 / 100, cy - r * 32 / 100, t, white);
+        }
+        const char *title = state == POKOPIA_UPDATE_CURRENT  ? "You're up to date"
+                            : state == POKOPIA_UPDATE_FAILED ? "Couldn't check for updates"
+                            : state == POKOPIA_UPDATE_OFF    ? "Update checks are off"
+                                                             : "Checking for updates...";
+        if (state == POKOPIA_UPDATE_OFF)
+            snprintf(line, sizeof line, "Turn on Send anonymous logs to check. You have version %s.",
+                     pokopia_port_version);
+        else if (state == POKOPIA_UPDATE_CURRENT)
+            snprintf(line, sizeof line, "Version %s is the newest version.", pokopia_port_version);
+        else if (state == POKOPIA_UPDATE_FAILED)
+            snprintf(line, sizeof line, "The game tries again in a few minutes. You have version %s.",
+                     pokopia_port_version);
+        else
+            snprintf(line, sizeof line, "You have version %s.", pokopia_port_version);
+        const int ty = cy + (int)(210 * s);
+        draw_text(c, cx - text_width(title, 0.85f * s) / 2, ty, title, 0.85f * s, ink);
+        draw_text(c, cx - text_width(line, 0.55f * s) / 2, ty + (int)(80 * s), line, 0.55f * s, muted);
+    }
+
+    /* Legend: either button goes back. */
+    const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS;
+    const int legend_y = height - border - (int)(60 * s), icon_r = (int)(26 * s);
+    int lx = x;
+    button_icon(c, lx + icon_r, legend_y, icon_r, cross ? 'o' : 'x');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), "Back", 0.55f * s, ink);
+    lx += text_width("Back", 0.55f * s) + (int)(60 * s);
+    if (notes_last_scroll() > 0) /* only when the notes are longer than the box */
+        draw_text(c, lx, legend_y + (int)(18 * s), "Up/Down  Scroll", 0.55f * s, ink);
 }
 
 void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width, unsigned height, bool bgra)
@@ -609,18 +836,25 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     fill(&c, 0, 0, (int)width, (int)height, frame);
     const int border = (int)(6 * s) + 1, head = (int)(150 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
-    draw_text(&c, (int)(60 * s), (int)(100 * s), "Port settings", 0.9f * s, white);
+    draw_text(&c, (int)(60 * s), (int)(100 * s), menu->updates ? "Updates" : "Port settings", 0.9f * s, white);
     /* A render resolution change takes effect on the next start: say so while it differs. */
     const bool restart = menu->values.render_height != pokopia_render_height_running;
-    const char *const hint = restart ? "Render resolution applies after restarting the game"
-                                     : "PS5 port only - the game's own settings are unchanged";
+    char version_hint[64];
+    snprintf(version_hint, sizeof version_hint, "Pokopia PS5 version %s", pokopia_port_version);
+    const char *const hint = menu->updates ? version_hint
+                             : restart     ? "Render resolution applies after restarting the game"
+                                           : "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,
-              restart ? (Color){255, 214, 120} : (Color){190, 200, 240});
+              restart && !menu->updates ? (Color){255, 214, 120} : (Color){190, 200, 240});
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
+    if (menu->updates) {
+        updates_page_draw(menu, &c, s, border, head);
+        return;
+    }
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
-        "FSR sharpness", "Render resolution", "Send anonymous logs", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "Updates", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);
@@ -654,7 +888,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, vx + (vw - text_width(value, 0.65f * s)) / 2, vy + vh / 2 + (int)(20 * s), value, 0.65f * s,
                   value_ink);
         if (selected) {
-            draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
+            if (row != POKOPIA_MENU_UPDATES) /* Updates only opens its page */
+                draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
             draw_text(&c, vx + vw - (int)(18 * s) - text_width(">", 0.65f * s), vy + vh / 2 + (int)(20 * s), ">",
                       0.65f * s, value_ink);
         }
@@ -692,4 +927,26 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         static const char *const dismiss = "Press any button to continue";
         draw_text(&c, bx + (bw - text_width(dismiss, 0.5f * s)) / 2, by + bh - (int)(40 * s), dismiss, 0.5f * s, muted);
     }
+}
+
+/* A notice from the maintainer's server (an update is available, or a message), drawn as a band for
+ * the top of the screen: the accent bar, "Pokopia PS5" and the text, shrunk to fit. */
+void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsigned height, bool bgra)
+{
+    const float s = (float)width / 1600.0f;
+    const Color frame = {24, 32, 80}, band = {38, 52, 128}, accent = {0, 168, 255}, white = {255, 255, 255},
+                soft = {190, 200, 240};
+    const Canvas c = {pixels, width, height, bgra};
+    fill(&c, 0, 0, (int)width, (int)height, frame);
+    const int border = (int)(4 * s) + 1;
+    fill(&c, border, border, (int)width - 2 * border, (int)height - 2 * border, band);
+    fill(&c, border, border, (int)(14 * s) + 1, (int)height - 2 * border, accent);
+    const int x = (int)(50 * s);
+    draw_text(&c, x, (int)(52 * s), "Pokopia PS5", 0.45f * s, soft);
+    float scale = 0.72f * s;
+    const int room = (int)width - x - (int)(40 * s);
+    const int w = text_width(text, scale);
+    if (w > room && w > 0)
+        scale = scale * (float)room / (float)w;
+    draw_text(&c, x, (int)height - (int)(40 * s), text, scale, white);
 }

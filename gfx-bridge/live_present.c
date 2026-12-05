@@ -323,6 +323,37 @@ VkResult pokopia_live_present_menu_flush(PokopiaLivePresent *live)
     return vkFlushMappedMemoryRanges(live->present->device, 1, &range);
 }
 
+VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
+    uint8_t **pixels, bool *bgra)
+{
+    if (!live || !live->present || !pixels || !bgra || !width || !height || width > live->present->extent.width ||
+        height > live->present->extent.height)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if (!live->notice_pixels) {
+        const VkResult result = open_panel(live, (VkDeviceSize)width * height * 4, &live->notice_buffer,
+            &live->notice_memory, &live->notice_pixels, &live->notice_coherent);
+        if (result != VK_SUCCESS)
+            return result;
+        live->notice_width = width;
+        live->notice_height = height;
+    } else if (live->notice_width != width || live->notice_height != height) {
+        return VK_ERROR_INITIALIZATION_FAILED; /* sized once */
+    }
+    *pixels = live->notice_pixels;
+    *bgra = live->present->format == VK_FORMAT_B8G8R8A8_UNORM || live->present->format == VK_FORMAT_B8G8R8A8_SRGB;
+    return VK_SUCCESS;
+}
+
+VkResult pokopia_live_present_notice_flush(PokopiaLivePresent *live)
+{
+    if (!live || !live->notice_pixels || live->notice_coherent)
+        return VK_SUCCESS;
+    const VkMappedMemoryRange range = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = live->notice_memory, .size = VK_WHOLE_SIZE,
+    };
+    return vkFlushMappedMemoryRanges(live->present->device, 1, &range);
+}
+
 VkResult pokopia_live_present_fps_update(PokopiaLivePresent *live, const char *text)
 {
     if (!live || !live->present || !text || live->present->frame_open ||
@@ -975,6 +1006,11 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
         record_panel_at(command, target.image, live->menu_buffer, 0,
             (int32_t)(present->extent.width - live->menu_width) / 2,
             (int32_t)(present->extent.height - live->menu_height) / 2, live->menu_width, live->menu_height);
+    if (live->notice_visible && live->notice_buffer && live->notice_width <= present->extent.width &&
+        live->notice_height * 2 <= present->extent.height)
+        record_panel_at(command, target.image, live->notice_buffer, 0,
+            (int32_t)(present->extent.width - live->notice_width) / 2,
+            (int32_t)(present->extent.height * 40 / 2160), live->notice_width, live->notice_height);
     if (live->overlay_ready && !live->overlay_hidden)
         record_overlay(command, target.image, live->overlay_buffer);
     if (live->fps_ready && !live->fps_hidden)
