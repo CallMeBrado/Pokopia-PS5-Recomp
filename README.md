@@ -104,7 +104,8 @@ Hold the DualSense touchpad for about one second to open **Port settings**. A ta
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
 for confirm, adjust the frame limit and upscaler, pick the render resolution, toggle the FPS and
 debug overlays, and turn anonymous reports on or off. A new render resolution applies the next time
-the game starts. The port saves these options at `/data/pokopia/port-settings.ini`.
+the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
+port saves these options at `/data/pokopia/port-settings.ini`.
 
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
 
