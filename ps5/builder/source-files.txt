@@ -13,6 +13,10 @@ gfx-bridge/fsp.h
 gfx-bridge/fsr_shaders.h
 gfx-bridge/game_capture.c
 gfx-bridge/game_capture.h
+gfx-bridge/jpeg_encode.c
+gfx-bridge/jpeg_encode.h
+gfx-bridge/linkplay.c
+gfx-bridge/linkplay.h
 gfx-bridge/live_compute.c
 gfx-bridge/live_compute.h
 gfx-bridge/live_draw.c
@@ -46,8 +50,6 @@ gfx-bridge/romfs.h
 gfx-bridge/shader_cache.c
 gfx-bridge/shader_cache.h
 gfx-bridge/telemetry.c
-gfx-bridge/jpeg_encode.c
-gfx-bridge/jpeg_encode.h
 gfx-bridge/telemetry.h
 gfx-bridge/texture_upload.c
 gfx-bridge/texture_upload.h
@@ -99,6 +101,8 @@ horizon/hwopus.c
 horizon/hwopus.h
 horizon/key_sync.c
 horizon/key_sync.h
+horizon/ldn.c
+horizon/ldn.h
 horizon/lightbar_colours.h
 horizon/live_shared.c
 horizon/live_shared.h
@@ -153,4 +157,16 @@ ps5/game-api/pokopia_game_api.h
 ps5/title/param.json
 sdk-bringup/graphics-sites.py
 sdk-bringup/worker-site.py
+third_party/pokopia-coop/LICENSE
+third_party/pokopia-coop/README.md
+third_party/pokopia-coop/coop.h
+third_party/pokopia-coop/coop_auth.c
+third_party/pokopia-coop/coop_disc.c
+third_party/pokopia-coop/coop_int.h
+third_party/pokopia-coop/coop_interact.c
+third_party/pokopia-coop/coop_ldn.c
+third_party/pokopia-coop/coop_mpnet.c
+third_party/pokopia-coop/coop_plat.c
+third_party/pokopia-coop/coop_vnet.c
+third_party/pokopia-coop/coop_xlist.c
 toolchain/main.c

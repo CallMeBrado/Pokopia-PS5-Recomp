@@ -225,6 +225,7 @@ class Build:
             defs.append('-DPOKOPIA_PORT_VERSION="%s"' % version_file.read_text(encoding="ascii").strip())
         incs = ["-I", str(REPO / "ps5/compat/include"), "-I", str(c["recomp_include"]), "-I", str(REPO / "loader-probe"),
                 "-I", str(REPO / "horizon"), "-I", str(REPO / "boot"), "-I", str(REPO / "upstream/opus-1.6.1/include"),
+                "-I", str(REPO / "third_party/pokopia-coop"),
                 "-isystem", str(c["radv_include"])]
         return arch, defs, incs
 

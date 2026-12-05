@@ -11,10 +11,17 @@ typedef struct HznBsdSsl HznBsdSsl;
 typedef struct HznBsdSslService HznBsdSslService;
 typedef struct HznBsdSslDomain HznBsdSslDomain;
 
+typedef struct coop_node coop_node;
 typedef struct {
     void *opaque;
     uint64_t guest_pid;
     uint32_t (*clone_session)(void *, const HznBsdSsl *);
+    /* Link Play: the game's UDP sockets on the co-op module's virtual network (third_party/pokopia-coop). linkplay
+     * returns the node when one was made (it never makes one); NULL: every socket call answers "network down". */
+    coop_node *(*linkplay)(void *opaque);
+    void *(*guest)(void *opaque, uint64_t address, size_t size, bool write);
+    unsigned (*unlock)(void *opaque); /* around calls that may wait: every loader lock released, then taken back */
+    void (*relock)(void *opaque, unsigned token);
 } HznBsdSslConfig;
 
 struct HznBsdSsl {

@@ -507,6 +507,9 @@ static void menu_change(PokopiaMenu *menu, int step)
     case POKOPIA_MENU_LOGS:
         v->anonymous_logs = !v->anonymous_logs;
         break;
+    case POKOPIA_MENU_LINKPLAY:
+        v->link_play = !v->link_play;
+        break;
     case POKOPIA_MENU_UPDATES:
         if (step > 0) { /* A or Right opens the page */
             menu->updates = true;
@@ -728,6 +731,8 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return buffer;
     case POKOPIA_MENU_LOGS:
         return v->anonymous_logs ? "On" : "Off";
+    case POKOPIA_MENU_LINKPLAY:
+        return v->link_play ? "Internet" : "Off";
     case POKOPIA_MENU_UPDATES:
         switch (__atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE)) {
         case POKOPIA_UPDATE_CURRENT:
@@ -854,7 +859,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
-        "FSR sharpness", "Render resolution", "Send anonymous logs", "Updates", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "Updates", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);

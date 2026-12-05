@@ -18,4 +18,5 @@ PS5_DEFS=(-D__ORBIS__ -D__PROSPERO__ -D_BSD_SOURCE=1 -D_XOPEN_SOURCE=700 -DPOKOP
    -DPOKOPIA_BOOT_PROBE -DPOKOPIA_BOOT_GAME -DPOKOPIA_GFX -DPOKOPIA_AUDIO_OUT -DPOKOPIA_HWOPUS
    -DPOKOPIA_GAME_BOOT=${GAME_BOOT_REVISION:-65})
 PS5_INCS=(-I "$POKOPIA/ps5/compat/include" -I "$RECOMP/include" -I "$POKOPIA/loader-probe"
-   -I "$POKOPIA/horizon" -I "$POKOPIA/boot" -I "$OPUS_SRC/include" -isystem "$RADV_INCLUDE")
+   -I "$POKOPIA/horizon" -I "$POKOPIA/boot" -I "$OPUS_SRC/include" -I "$POKOPIA/third_party/pokopia-coop"
+   -isystem "$RADV_INCLUDE")

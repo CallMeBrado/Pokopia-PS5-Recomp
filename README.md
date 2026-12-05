@@ -107,6 +107,18 @@ debug overlays, and turn anonymous reports on or off. A new render resolution ap
 the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
 
+## Link Play (experimental)
+
+The game's own Link Play works over the internet: on the PC in your first house, choose **Link Play**, then
+**Local connection**. **Invite Others to Visit** opens your island to visitors; **Visit a Friend** lists the open
+islands of PS5 players and of PC players on [Recompia](https://github.com/Dittobyte/Recompia). When the game asks
+whether to set a Link Code, a code keeps your island private: it still shows in the list, but only players who
+type the code can join.
+
+Games meet through Recompia's public relay, used with the Recompia team's permission. The relay sees each
+player's IP address and passes the game's messages along; the messages are checked against tampering but not
+encrypted. Each player needs their own save. Turn Link Play off under **Port settings > Link Play**.
+
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
 
 ## Anonymous reports

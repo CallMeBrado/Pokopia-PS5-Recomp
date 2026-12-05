@@ -60,6 +60,8 @@
 #ifdef POKOPIA_GFX
 #include "../../horizon/account_identity.h"
 #include "../../horizon/bsd_ssl.h"
+#include "../../horizon/ldn.h"
+#include "../../gfx-bridge/linkplay.h"
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
@@ -544,7 +546,7 @@ typedef enum { SERVICE_LM, SERVICE_APPLET, SERVICE_AOC, SERVICE_PCTL, SERVICE_TI
                SERVICE_FSP, SERVICE_ACCOUNT, SERVICE_AUDIO_USER, SERVICE_AUDIO_RENDERER_MANAGER,
                SERVICE_AUDIO_DEVICE, SERVICE_AUDIO_OUTPUT_MANAGER, SERVICE_AUDIO_OUT, SERVICE_HWOPUS,
                SERVICE_BSD_SSL, SERVICE_STPL, SERVICE_STPL_USER, SERVICE_OFFLINE_APP,
-               SERVICE_HID, SERVICE_HID_RESOURCE, SERVICE_HID_VIBRATION_LIST, SERVICE_PREPO } ServiceType;
+               SERVICE_HID, SERVICE_HID_RESOURCE, SERVICE_HID_VIBRATION_LIST, SERVICE_PREPO, SERVICE_LDN } ServiceType;
 typedef struct {
     uint32_t handle;
     ServiceType type;
@@ -558,6 +560,7 @@ typedef struct {
 #ifdef POKOPIA_GFX
         SharedSession *shared;
         HznBsdSsl bsd_ssl;
+        HznLdn ldn;
 #endif
 #ifdef POKOPIA_AUDIO_OUT
         PokopiaAudioOut *audio_out;
@@ -4315,7 +4318,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1656 / 1600; /* eleven rows */
+        const uint32_t menu_h = menu_w * 1774 / 1600; /* twelve rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -5726,6 +5729,8 @@ static void close_service(ServiceSession *service)
 #ifdef POKOPIA_GFX
     if (service->type == SERVICE_BSD_SSL)
         hzn_bsd_ssl_close(&service->state.bsd_ssl);
+    if (service->type == SERVICE_LDN && !service->state.ldn.closed)
+        hzn_ldn_close(&service->state.ldn);
     if ((service->type == SERVICE_FSP || service->type == SERVICE_ACCOUNT || service->type == SERVICE_OFFLINE_APP) &&
         service->state.shared && --service->state.shared->refs == 0) {
         if (service->type == SERVICE_FSP)
@@ -5748,6 +5753,91 @@ static uint32_t clone_bsd_ssl_session(void *opaque, const HznBsdSsl *source)
     if (handle) {
         *slot = (ServiceSession){ .handle = handle, .type = SERVICE_BSD_SSL };
         hzn_bsd_ssl_clone(&slot->state.bsd_ssl, source);
+    }
+    return handle;
+}
+
+/* Link Play (gfx-bridge/linkplay.c, horizon/ldn.c, the sockets in horizon/bsd_ssl.c). Calls into the co-op
+ * module may wait on the network (Scan, Connect, a blocking receive), so every loader lock is released around
+ * them, as around a long GPU wait; guest buffers are resolved before and written after. */
+enum { LINKPLAY_STATE_EVENT = 0x4c444e00 }; /* "LDN": ldn:u's state-change event */
+
+static unsigned linkplay_unlock(void *opaque)
+{
+    (void)opaque;
+    GuestBoundary *scope = pokopia_host_thread();
+    const bool kernel = scope && scope->kernel_locked;
+    if (kernel)
+        kernel_unlock();
+    const unsigned rec_held = rec_release_all();
+    const unsigned gfx_held = gfx_release_all();
+    return (kernel ? 1u : 0u) | (gfx_held & 0xffu) << 1 | (rec_held & 0xffu) << 9;
+}
+
+static void linkplay_relock(void *opaque, unsigned token)
+{
+    (void)opaque;
+    gfx_restore((token >> 1) & 0xffu);
+    rec_restore((token >> 9) & 0xffu);
+    if (token & 1u)
+        kernel_lock();
+}
+
+static void *linkplay_guest(void *opaque, uint64_t address, size_t size, bool write)
+{
+    return write ? write_guest(opaque, address, size) : (void *)(uintptr_t)read_guest(opaque, address, size);
+}
+
+static coop_node *linkplay_node_for_ldn(void *opaque)
+{
+    (void)opaque;
+    return pokopia_linkplay_node();
+}
+
+static coop_node *linkplay_node_for_sockets(void *opaque)
+{
+    (void)opaque;
+    return pokopia_linkplay_current();
+}
+
+static uint32_t linkplay_state_event(void *opaque)
+{
+    (void)opaque;
+    return hzn_events_copy_read(events, LINKPLAY_STATE_EVENT);
+}
+
+static void linkplay_log_line(void *opaque, const char *line)
+{
+    (void)opaque;
+    fprintf(probe_log, "%s\n", line);
+    fflush(probe_log);
+}
+
+static void linkplay_log(const char *line)
+{
+    linkplay_log_line(NULL, line);
+}
+
+static void linkplay_state_changed(void)
+{
+    if (events)
+        hzn_events_set_signaled(events, LINKPLAY_STATE_EVENT, true);
+}
+
+static uint32_t open_ldn_object(void *opaque, HznLdnKind kind);
+static const HznLdnConfig ldn_config = {
+    .node = linkplay_node_for_ldn, .open_object = open_ldn_object, .copy_state_event = linkplay_state_event,
+    .guest = linkplay_guest, .unlock = linkplay_unlock, .relock = linkplay_relock, .log = linkplay_log_line,
+};
+
+static uint32_t open_ldn_object(void *opaque, HznLdnKind kind)
+{
+    (void)opaque;
+    ServiceSession *slot = service_session(0);
+    const uint32_t handle = slot ? hzn_sm_allocate_handle(&service_manager) : 0;
+    if (handle) {
+        *slot = (ServiceSession){ .handle = handle, .type = SERVICE_LDN };
+        hzn_ldn_init(&slot->state.ldn, kind, &ldn_config);
     }
     return handle;
 }
@@ -6295,6 +6385,15 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
         context->x[0] = reply.result;
         return true;
     }
+    if (service && service->type == SERVICE_LDN) {
+        const HznLdnReply reply = hzn_ldn_send_sync(&service->state.ldn, tls, 0x100);
+        if (!reply.handled) {
+            fprintf(probe_log, "ldn: unsupported command %u\n", (unsigned)reply.command);
+            stop("unsupported Link Play (ldn) command", reply.command);
+        }
+        context->x[0] = reply.result;
+        return true;
+    }
     if (service && service->type == SERVICE_OFFLINE_APP) {
         const HznOfflineAppReply reply = hzn_offline_app_send(&service->state.shared->service.offline_app, tls, 0x100);
         if (reply.boundary_type) {
@@ -6555,8 +6654,10 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             type = SERVICE_HWOPUS;
 #endif
 #ifdef POKOPIA_GFX
-        } else if (ssl || strcmp(reply.service, "bsd:s") == 0) {
+        } else if (ssl || strcmp(reply.service, "bsd:s") == 0 || strcmp(reply.service, "bsd:u") == 0) {
             type = SERVICE_BSD_SSL;
+        } else if (strcmp(reply.service, "ldn:u") == 0) {
+            type = SERVICE_LDN;
         } else if (bcat || strcmp(reply.service, "nifm:u") == 0) {
             type = SERVICE_OFFLINE_APP;
         } else if (strcmp(reply.service, "stpl:u") == 0) {
@@ -6618,13 +6719,17 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
 #endif
 #ifdef POKOPIA_GFX
             if (type == SERVICE_BSD_SSL) {
-                const HznBsdSslConfig config = { .guest_pid = guest_pid, .clone_session = clone_bsd_ssl_session };
+                const HznBsdSslConfig config = { .guest_pid = guest_pid, .clone_session = clone_bsd_ssl_session,
+                                                 .linkplay = linkplay_node_for_sockets, .guest = linkplay_guest,
+                                                 .unlock = linkplay_unlock, .relock = linkplay_relock };
                 if (!hzn_bsd_ssl_init(&slot->state.bsd_ssl, ssl ? HZN_NET_BOOT_SSL : HZN_NET_BOOT_BSD, &config))
                     stop("could not initialize socket or TLS service", slot->handle);
             }
             if (type == SERVICE_OFFLINE_APP &&
                 !init_offline_app(slot, bcat ? HZN_OFFLINE_BCAT_CREATOR : HZN_OFFLINE_NIFM_STATIC))
                 stop("could not initialize offline application service", slot->handle);
+            if (type == SERVICE_LDN)
+                hzn_ldn_init(&slot->state.ldn, HZN_LDN_CREATOR, &ldn_config);
             if (type == SERVICE_FSP && !init_fsp(slot))
                 stop("could not initialize the filesystem service", slot->handle);
             if (type == SERVICE_ACCOUNT && !init_account(slot))
@@ -7474,6 +7579,12 @@ int pokopia_guest_probe(FILE *log)
         fputs("FAIL could not initialize guest events\n", probe_log);
         goto done;
     }
+#ifdef POKOPIA_GFX
+    {
+        const PokopiaLinkPlayHooks linkplay_hooks = { .log = linkplay_log, .state_changed = linkplay_state_changed };
+        pokopia_linkplay_init(&linkplay_hooks);
+    }
+#endif
     const HznThreadConfig config = {
         .events = events,
         .main_context = &cpu,

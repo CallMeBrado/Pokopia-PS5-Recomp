@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Link Play's co-op node. Configuration after Recompia's runtime/src/services/ldn_native.cpp native_node()
+ * (GPL-3.0-or-later): mode auto, internet play through a relay with no room code, so the room is listed
+ * there and Visit a Friend lists the relay's rooms. */
+#include "linkplay.h"
+
+#include "port_settings.h"
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Recompia's public relay (launcher/src/linkplay-model.js PUBLIC_RELAY). The module takes an IPv4 address. */
+#define LINKPLAY_RELAY "204.216.111.91:47610"
+/* Main's build ID: the port runs only the 2.0.1 main (ps5/builder/pipeline.py MAIN_BUILD_ID); peers compare
+ * its first 16 hex digits, and the room list shows a room only to players of the same build. */
+#define LINKPLAY_MAIN_BUILD "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e"
+#define LINKPLAY_UID_FILE "/data/pokopia/linkplay-uid.txt"
+
+static PokopiaLinkPlayHooks hooks;
+static pthread_mutex_t node_mutex = PTHREAD_MUTEX_INITIALIZER;
+static coop_node *_Atomic node;
+
+void pokopia_linkplay_init(const PokopiaLinkPlayHooks *h)
+{
+    hooks = *h;
+}
+
+static void say(const char *line)
+{
+    if (hooks.log)
+        hooks.log(line);
+}
+
+static void hook_log(void *user, const char *line)
+{
+    (void)user;
+    char buffer[320];
+    snprintf(buffer, sizeof buffer, "coop: %s", line);
+    say(buffer);
+}
+
+static void hook_state(void *user, int state)
+{
+    (void)user;
+    (void)state;
+    if (hooks.state_changed)
+        hooks.state_changed();
+}
+
+static const char *hook_build(void *user)
+{
+    (void)user;
+    return LINKPLAY_MAIN_BUILD;
+}
+
+static uint64_t hook_mods(void *user, char *what, size_t n)
+{
+    (void)user;
+    if (n)
+        what[0] = '\0';
+    return 0; /* no gameplay mods: the same as PC players with Recompia's defaults */
+}
+
+static int hex_ok(const char *s)
+{
+    if (strlen(s) != 32 || !strcmp(s, "00000000000000000000000000000000"))
+        return 0;
+    for (const char *p = s; *p; ++p)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')))
+            return 0;
+    return 1;
+}
+
+/* This console's Link Play player ID (nn::account::Uid, 32 hex digits), made once from the system's random source.
+ * Every PS5 shares the port's fixed account, so this keeps two consoles apart in a room. */
+static void load_uid(char out[33])
+{
+    FILE *f = fopen(LINKPLAY_UID_FILE, "r");
+    if (f) {
+        char line[64] = "";
+        if (fgets(line, sizeof line, f))
+            line[strcspn(line, " \r\n")] = '\0';
+        fclose(f);
+        if (hex_ok(line)) {
+            memcpy(out, line, 33);
+            return;
+        }
+    }
+    unsigned char bytes[16] = {0};
+    const int fd = open("/dev/urandom", O_RDONLY);
+    const ssize_t got = fd >= 0 ? read(fd, bytes, sizeof bytes) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (got != (ssize_t)sizeof bytes) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t x = (uint64_t)now.tv_nsec * 0x9e3779b97f4a7c15ull ^ (uint64_t)time(NULL) ^ (uintptr_t)&got;
+        for (size_t i = 0; i < sizeof bytes; ++i) {
+            x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+            bytes[i] ^= (unsigned char)x;
+        }
+    }
+    bytes[0] |= 1; /* never all zero */
+    for (size_t i = 0; i < sizeof bytes; ++i)
+        snprintf(out + 2 * i, 3, "%02x", bytes[i]);
+    mkdir("/data/pokopia", 0777);
+    f = fopen(LINKPLAY_UID_FILE, "w");
+    if (f) {
+        fprintf(f, "%s\n", out);
+        fclose(f);
+    }
+}
+
+coop_node *pokopia_linkplay_current(void)
+{
+    return node;
+}
+
+coop_node *pokopia_linkplay_node(void)
+{
+    coop_node *n = node;
+    if (n)
+        return pokopia_settings.link_play ? n : NULL;
+    if (!pokopia_settings.link_play)
+        return NULL;
+    pthread_mutex_lock(&node_mutex);
+    n = node;
+    if (!n) {
+        char uid[33];
+        load_uid(uid);
+        coop_cfg c;
+        char err[256] = "";
+        const int r = coop_cfg_parse_ex(&c, "auto", uid, "1", "", LINKPLAY_RELAY, err, sizeof err);
+        if (r <= 0) {
+            char line[320];
+            snprintf(line, sizeof line, "linkplay: bad configuration (%s): Link Play off", err);
+            say(line);
+        } else {
+            c.discovery = 0;        /* no DNS-SD on the PS5: rooms come from the relay's list */
+            c.x_lan_sweep_off = 1;
+            c.hooks.user = NULL;
+            c.hooks.log = hook_log;
+            c.hooks.sleep_ns = NULL; /* ldn and socket calls run with the loader's locks released */
+            c.hooks.on_state = hook_state;
+            c.hooks.build = hook_build;
+            c.hooks.mods = hook_mods;
+            n = coop_create(&c);
+            char line[200];
+            snprintf(line, sizeof line, "linkplay: %s (relay " LINKPLAY_RELAY ", room list %s)",
+                     n ? "node ready" : "the co-op module did not start: Link Play off", c.x_list ? "on" : "off");
+            say(line);
+            node = n;
+        }
+    }
+    pthread_mutex_unlock(&node_mutex);
+    return n;
+}

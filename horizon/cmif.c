@@ -269,3 +269,97 @@ bool hzn_cmif_reply_move_handle_data(uint8_t *tls, size_t size, uint32_t result,
         return false;
     return write_reply(tls, size, false, 0, payload, payload_size, 0, handle, 0x20);
 }
+
+/* Link Play (ldn:u and the game's sockets): every buffer descriptor of a request, for services whose commands mix them. */
+bool hzn_hipc_parse(const uint8_t *tls, size_t size, HznHipcRequest *request)
+{
+    if (size < 8)
+        return false;
+    const uint32_t h0 = hzn_cmif_read32(tls), h1 = hzn_cmif_read32(tls + 4);
+    const unsigned pointers = (h0 >> 16) & 15, sends = (h0 >> 20) & 15, receives = (h0 >> 24) & 15,
+                   exchanges = (h0 >> 28) & 15, receive_mode = (h1 >> 10) & 15;
+    if (pointers > HZN_HIPC_MAX_BUFFERS || sends > HZN_HIPC_MAX_BUFFERS || receives > HZN_HIPC_MAX_BUFFERS || exchanges ||
+        receive_mode == 1 || (receive_mode > 2 && receive_mode - 2 > HZN_HIPC_MAX_BUFFERS))
+        return false;
+    *request = (HznHipcRequest){ .type = h0 & 0xffff };
+    size_t pos = 8;
+    if (h1 >> 31) {
+        if (size - pos < 4)
+            return false;
+        const uint32_t special = hzn_cmif_read32(tls + pos);
+        const unsigned copies = (special >> 1) & 15, moves = (special >> 5) & 15;
+        if (copies > 1 || moves)
+            return false;
+        pos += 4;
+        if (special & 1) {
+            if (size - pos < 8)
+                return false;
+            request->has_pid = true;
+            pos += 8;
+        }
+        if (copies) {
+            if (size - pos < 4)
+                return false;
+            request->has_copy_handle = true;
+            request->copy_handle = hzn_cmif_read32(tls + pos);
+            pos += 4;
+        }
+    }
+    for (unsigned i = 0; i < pointers; ++i, pos += 8) {
+        if (size - pos < 8)
+            return false;
+        const uint32_t bits = hzn_cmif_read32(tls + pos);
+        request->x[i] = (HznGuestBuffer){ hzn_cmif_read32(tls + pos + 4) | ((uint64_t)((bits >> 12) & 15) << 32) |
+                                              ((uint64_t)((bits >> 6) & 7) << 36),
+                                          bits >> 16 };
+    }
+    for (unsigned i = 0; i < sends + receives; ++i, pos += 12) {
+        if (size - pos < 12)
+            return false;
+        const uint32_t bits = hzn_cmif_read32(tls + pos + 8);
+        const HznGuestBuffer buffer = { hzn_cmif_read32(tls + pos + 4) | ((uint64_t)((bits >> 28) & 15) << 32) |
+                                            ((uint64_t)((bits >> 2) & 7) << 36),
+                                        hzn_cmif_read32(tls + pos) | ((uint64_t)((bits >> 24) & 15) << 32) };
+        if (i < sends)
+            request->a[i] = buffer;
+        else
+            request->b[i - sends] = buffer;
+    }
+    request->pointers = pointers;
+    request->sends = sends;
+    request->receives = receives;
+    const size_t bytes = (h1 & 0x3ff) * 4, pad = (16 - pos % 16) % 16;
+    if (bytes > size - pos || pad > bytes)
+        return false;
+    request->raw = tls + pos + pad;
+    request->raw_size = bytes - pad;
+    const unsigned lists = receive_mode == 2 ? 1 : receive_mode > 2 ? receive_mode - 2 : 0;
+    size_t list_pos = pos + bytes;
+    for (unsigned i = 0; i < lists; ++i, list_pos += 8) {
+        if (size - list_pos < 8)
+            return false;
+        const uint32_t high_and_size = hzn_cmif_read32(tls + list_pos + 4);
+        request->c[i] = (HznGuestBuffer){ hzn_cmif_read32(tls + list_pos) | ((uint64_t)(high_and_size & 0xffff) << 32),
+                                          high_and_size >> 16 };
+    }
+    request->lists = lists;
+    return true;
+}
+
+HznGuestBuffer hzn_hipc_in(const HznHipcRequest *request, unsigned index)
+{
+    if (index < request->sends && request->a[index].address && request->a[index].size)
+        return request->a[index];
+    if (index < request->pointers)
+        return request->x[index];
+    return index < request->sends ? request->a[index] : (HznGuestBuffer){0};
+}
+
+HznGuestBuffer hzn_hipc_out(const HznHipcRequest *request, unsigned index)
+{
+    if (index < request->receives && request->b[index].address && request->b[index].size)
+        return request->b[index];
+    if (index < request->lists)
+        return request->c[index];
+    return index < request->receives ? request->b[index] : (HznGuestBuffer){0};
+}
