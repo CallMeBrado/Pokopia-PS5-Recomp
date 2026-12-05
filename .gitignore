@@ -59,3 +59,4 @@ ps5/dist/
 !.github/workflows/*.yml
 ps5/logs/
 ps5/ctl/*.elf
+!third_party/pokopia-coop/LICENSE
