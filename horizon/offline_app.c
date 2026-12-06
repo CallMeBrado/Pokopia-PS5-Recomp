@@ -2,6 +2,7 @@
 #include "offline_app.h"
 #include "cmif.h"
 
+#include <stdio.h>
 #include <string.h>
 
 enum {
@@ -11,6 +12,9 @@ enum {
     INVALID_OBJECT = 0xf601,
     DOMAIN_ROOT = 1,
     NIFM_CREATE_GENERAL_SERVICE = 5,
+    NIFM_CREATE_REQUEST = 4,
+    NIFM_NO_INTERNET_CONNECTION = 0x2586e, /* nifm 300 */
+    OBJECT_GENERAL = 0, OBJECT_REQUEST = 1,
     BCAT_CREATE_SERVICE = 0,
 };
 
@@ -47,7 +51,7 @@ static uint32_t *find_object(HznOfflineApp *service, uint32_t id)
     return NULL;
 }
 
-static HznOfflineAppReply create_object(HznOfflineApp *service, uint8_t *tls, size_t size)
+static HznOfflineAppReply create_object_of(HznOfflineApp *service, uint8_t *tls, size_t size, uint8_t kind)
 {
     uint32_t *slot = find_object(service, 0);
     if (!slot || service->next_id == UINT32_MAX)
@@ -55,8 +59,49 @@ static HznOfflineAppReply create_object(HznOfflineApp *service, uint8_t *tls, si
     const uint32_t id = service->next_id;
     if (!hzn_cmif_reply(tls, size, true, 0, &id))
         return svc(INVALID_COMBINATION);
+    service->object_kinds[slot - service->objects] = kind;
     *slot = service->next_id++;
     return svc(0);
+}
+
+static HznOfflineAppReply create_object(HznOfflineApp *service, uint8_t *tls, size_t size)
+{
+    return create_object_of(service, tls, size, OBJECT_GENERAL);
+}
+
+/* Link Play: before Local connection the game asks nifm for a connection. The port has no internet service for the
+ * game, so the request is never accepted (as Recompia answers it without a Cloud Islands server): GetRequestState is
+ * Free, GetResult is NoInternetConnection, and the game goes on with local play. */
+static HznOfflineAppReply call_request(HznOfflineApp *service, uint32_t command, uint32_t id, uint8_t *tls, size_t size)
+{
+    switch (command) {
+    case 0: case 20: case 26: { /* GetRequestState (1: Free), GetRevision, GetNetworkAccessStatus */
+        const uint32_t value = command == 0 ? 1 : 0;
+        return reply(hzn_cmif_reply_data(tls, size, true, 0, &value, sizeof value));
+    }
+    case 1: /* GetResult */
+        return reply(hzn_cmif_reply(tls, size, true, NIFM_NO_INTERNET_CONNECTION, NULL));
+    case 2: { /* GetSystemEventReadableHandles */
+        if (!service->copy_request_event)
+            return boundary(service->kind, command, id);
+        const uint32_t handles[2] = { service->copy_request_event(service->opaque, 0),
+                                      service->copy_request_event(service->opaque, 1) };
+        return reply(hzn_cmif_reply_copy_handles(tls, size, true, 0, handles, 2, NULL, 0));
+    }
+    case 3: case 4: case 5: case 6: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16:
+    case 17: case 18: case 22: case 23: case 24: case 25: /* Cancel, Submit and the setters */
+        return reply(hzn_cmif_reply(tls, size, true, 0, NULL));
+    case 19: { /* GetRequirement */
+        static const uint8_t zeros[0x24];
+        return reply(hzn_cmif_reply_data(tls, size, true, 0, zeros, sizeof zeros));
+    }
+    case 21: { /* GetAppletInfo: the error applet with no data */
+        const uint32_t info[3] = { 0xe, 0, 0 };
+        return reply(hzn_cmif_reply_data(tls, size, true, 0, info, sizeof info));
+    }
+    default:
+        return boundary(service->kind, command, id);
+    }
 }
 
 static HznOfflineAppReply control(HznOfflineApp *service, uint32_t command,
@@ -141,6 +186,18 @@ HznOfflineAppReply hzn_offline_app_send(HznOfflineApp *service, void *buffer, si
         return svc(INVALID_COMBINATION);
 
     const uint32_t command = hzn_cmif_read32(raw + 8);
+    if (service->kind == HZN_OFFLINE_NIFM_STATIC && id != DOMAIN_ROOT) {
+        uint32_t *child = find_object(service, id);
+        const uint8_t kind = child ? service->object_kinds[child - service->objects] : OBJECT_GENERAL;
+        const uint32_t a0 = in_size >= 20 ? hzn_cmif_read32(raw + 16) : 0, a1 = in_size >= 24 ? hzn_cmif_read32(raw + 20) : 0;
+        snprintf(service->note, sizeof service->note, "nifm %s %u (object %u) args %#x %#x",
+                 kind == OBJECT_REQUEST ? "IRequest" : "IGeneralService", (unsigned)command, (unsigned)id,
+                 (unsigned)a0, (unsigned)a1);
+        if (kind == OBJECT_REQUEST)
+            return call_request(service, command, id, tls, size);
+        if (command == NIFM_CREATE_REQUEST) /* IGeneralService CreateRequest (s32 requirement preset) */
+            return create_object_of(service, tls, size, OBJECT_REQUEST);
+    }
     const uint32_t create = service->kind == HZN_OFFLINE_NIFM_STATIC ? NIFM_CREATE_GENERAL_SERVICE : BCAT_CREATE_SERVICE;
     if (id != DOMAIN_ROOT || command != create)
         return boundary(service->kind, command, id);

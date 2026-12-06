@@ -35,5 +35,9 @@ uint32_t hzn_save_write_file(const char *root, uint64_t uid_hi, uint64_t uid_lo,
                              uint64_t offset, const void *data, size_t bytes, bool allow_append, bool flush);
 uint32_t hzn_save_flush(FILE *stream);
 uint32_t hzn_save_commit(const char *root, uint64_t uid_hi, uint64_t uid_lo);
+/* Every folder and file under root becomes readable and writable by other processes (folders 0777, files 0666),
+ * so the console's FTP server can back up, export and replace the save. POSIX only; once at start. Returns the
+ * entries changed, or -1 when root cannot be opened. */
+int hzn_save_open_permissions(const char *root);
 
 #endif

@@ -61,7 +61,9 @@
 #include "../../horizon/account_identity.h"
 #include "../../horizon/bsd_ssl.h"
 #include "../../horizon/ldn.h"
+#include "../../horizon/ngc.h"
 #include "../../gfx-bridge/linkplay.h"
+#include "../../gfx-bridge/dlc.h"
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
@@ -546,7 +548,7 @@ typedef enum { SERVICE_LM, SERVICE_APPLET, SERVICE_AOC, SERVICE_PCTL, SERVICE_TI
                SERVICE_FSP, SERVICE_ACCOUNT, SERVICE_AUDIO_USER, SERVICE_AUDIO_RENDERER_MANAGER,
                SERVICE_AUDIO_DEVICE, SERVICE_AUDIO_OUTPUT_MANAGER, SERVICE_AUDIO_OUT, SERVICE_HWOPUS,
                SERVICE_BSD_SSL, SERVICE_STPL, SERVICE_STPL_USER, SERVICE_OFFLINE_APP,
-               SERVICE_HID, SERVICE_HID_RESOURCE, SERVICE_HID_VIBRATION_LIST, SERVICE_PREPO, SERVICE_LDN } ServiceType;
+               SERVICE_HID, SERVICE_HID_RESOURCE, SERVICE_HID_VIBRATION_LIST, SERVICE_PREPO, SERVICE_LDN, SERVICE_NGC } ServiceType;
 typedef struct {
     uint32_t handle;
     ServiceType type;
@@ -561,6 +563,7 @@ typedef struct {
         SharedSession *shared;
         HznBsdSsl bsd_ssl;
         HznLdn ldn;
+        HznNgc ngc;
 #endif
 #ifdef POKOPIA_AUDIO_OUT
         PokopiaAudioOut *audio_out;
@@ -5731,6 +5734,8 @@ static void close_service(ServiceSession *service)
         hzn_bsd_ssl_close(&service->state.bsd_ssl);
     if (service->type == SERVICE_LDN && !service->state.ldn.closed)
         hzn_ldn_close(&service->state.ldn);
+    if (service->type == SERVICE_NGC && !service->state.ngc.closed)
+        hzn_ngc_close(&service->state.ngc);
     if ((service->type == SERVICE_FSP || service->type == SERVICE_ACCOUNT || service->type == SERVICE_OFFLINE_APP) &&
         service->state.shared && --service->state.shared->refs == 0) {
         if (service->type == SERVICE_FSP)
@@ -5825,8 +5830,10 @@ static void linkplay_state_changed(void)
 }
 
 static uint32_t open_ldn_object(void *opaque, HznLdnKind kind);
+static uint32_t clone_ldn_session(void *opaque, const HznLdn *source);
 static const HznLdnConfig ldn_config = {
-    .node = linkplay_node_for_ldn, .open_object = open_ldn_object, .copy_state_event = linkplay_state_event,
+    .node = linkplay_node_for_ldn, .open_object = open_ldn_object, .clone_session = clone_ldn_session,
+    .copy_state_event = linkplay_state_event,
     .guest = linkplay_guest, .unlock = linkplay_unlock, .relock = linkplay_relock, .log = linkplay_log_line,
 };
 
@@ -5837,7 +5844,36 @@ static uint32_t open_ldn_object(void *opaque, HznLdnKind kind)
     const uint32_t handle = slot ? hzn_sm_allocate_handle(&service_manager) : 0;
     if (handle) {
         *slot = (ServiceSession){ .handle = handle, .type = SERVICE_LDN };
-        hzn_ldn_init(&slot->state.ldn, kind, &ldn_config);
+        if (!hzn_ldn_init(&slot->state.ldn, kind, &ldn_config)) {
+            *slot = (ServiceSession){0};
+            return 0;
+        }
+    }
+    return handle;
+}
+
+/* ngc:u / ngct:u, the text filters (horizon/ngc.c). */
+static uint32_t clone_ngc_session(void *opaque, const HznNgc *source)
+{
+    (void)opaque;
+    ServiceSession *slot = service_session(0);
+    const uint32_t handle = slot ? hzn_sm_allocate_handle(&service_manager) : 0;
+    if (handle) {
+        *slot = (ServiceSession){ .handle = handle, .type = SERVICE_NGC };
+        hzn_ngc_clone(&slot->state.ngc, source);
+    }
+    return handle;
+}
+static const HznNgcConfig ngc_config = { .clone_session = clone_ngc_session, .guest = linkplay_guest };
+
+static uint32_t clone_ldn_session(void *opaque, const HznLdn *source)
+{
+    (void)opaque;
+    ServiceSession *slot = service_session(0);
+    const uint32_t handle = slot ? hzn_sm_allocate_handle(&service_manager) : 0;
+    if (handle) {
+        *slot = (ServiceSession){ .handle = handle, .type = SERVICE_LDN };
+        hzn_ldn_clone(&slot->state.ldn, source);
     }
     return handle;
 }
@@ -6016,6 +6052,13 @@ static uint32_t clone_offline_app(void *opaque, HznOfflineApp *source)
     return source == &shared->service.offline_app ? clone_shared(shared, SERVICE_OFFLINE_APP) : 0;
 }
 
+/* nifm IRequest's two state events (Link Play): never signalled, no request is accepted. */
+static uint32_t nifm_request_event(void *opaque, unsigned which)
+{
+    (void)opaque;
+    return hzn_events_copy_read(events, UINT64_C(0x4e49464d00) + which);
+}
+
 static bool init_offline_app(ServiceSession *slot, HznOfflineAppKind kind)
 {
     SharedSession *shared = calloc(1, sizeof *shared);
@@ -6023,6 +6066,7 @@ static bool init_offline_app(ServiceSession *slot, HznOfflineAppKind kind)
         return false;
     shared->refs = 1;
     hzn_offline_app_init(&shared->service.offline_app, kind, clone_offline_app, shared);
+    shared->service.offline_app.copy_request_event = nifm_request_event;
     slot->state.shared = shared;
     return true;
 }
@@ -6385,6 +6429,15 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
         context->x[0] = reply.result;
         return true;
     }
+    if (service && service->type == SERVICE_NGC) {
+        const HznNgcReply reply = hzn_ngc_send_sync(&service->state.ngc, tls, 0x100);
+        if (!reply.handled) {
+            fprintf(probe_log, "ngc: unsupported command %u\n", (unsigned)reply.command);
+            stop("unsupported text filter (ngc) command", reply.command);
+        }
+        context->x[0] = reply.result;
+        return true;
+    }
     if (service && service->type == SERVICE_LDN) {
         const HznLdnReply reply = hzn_ldn_send_sync(&service->state.ldn, tls, 0x100);
         if (!reply.handled) {
@@ -6396,6 +6449,10 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
     }
     if (service && service->type == SERVICE_OFFLINE_APP) {
         const HznOfflineAppReply reply = hzn_offline_app_send(&service->state.shared->service.offline_app, tls, 0x100);
+        if (service->state.shared->service.offline_app.note[0]) {
+            fprintf(probe_log, "%s\n", service->state.shared->service.offline_app.note);
+            service->state.shared->service.offline_app.note[0] = '\0';
+        }
         if (reply.boundary_type) {
             fprintf(probe_log, "%s unsupported command %#" PRIx32 " object=%#" PRIx32 "\n",
                     reply.boundary_type, reply.command, reply.object_id);
@@ -6488,6 +6545,10 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             fprintf(probe_log, "appletOE: answered unknown command %" PRIu32 " on %s with success\n",
                     applet->noted_command, applet->noted_type);
             applet->noted_type = NULL;
+        }
+        if (applet->error_note[0]) {
+            fprintf(probe_log, "appletOE: %s\n", applet->error_note);
+            applet->error_note[0] = '\0';
         }
         if (reply.kind == HZN_APPLET_BOUNDARY) {
             /* The worker probe measures both threads through this point in
@@ -6658,6 +6719,8 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             type = SERVICE_BSD_SSL;
         } else if (strcmp(reply.service, "ldn:u") == 0) {
             type = SERVICE_LDN;
+        } else if (strcmp(reply.service, "ngc:u") == 0 || strcmp(reply.service, "ngct:u") == 0) {
+            type = SERVICE_NGC;
         } else if (bcat || strcmp(reply.service, "nifm:u") == 0) {
             type = SERVICE_OFFLINE_APP;
         } else if (strcmp(reply.service, "stpl:u") == 0) {
@@ -6702,10 +6765,21 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
                 slot->state.applet.save_journal_limit = HZN_SAVE_ACCOUNT_JOURNAL_LIMIT;
 #endif
             } else if (type == SERVICE_AOC) {
-                if (!hzn_aoc_init(&slot->state.aoc, NULL, 0))
+                /* DLC: the add-ons installed from the player's own .nsp (gfx-bridge/dlc.c), by index. */
+                static uint32_t aoc_indices[POKOPIA_DLC_MAX];
+                uint32_t aoc_count = 0;
+#ifdef POKOPIA_GFX
+                for (unsigned i = 0; i < pokopia_dlc_count() && aoc_count < POKOPIA_DLC_MAX; ++i)
+                    aoc_indices[aoc_count++] = (uint32_t)(pokopia_dlc_at(i)->id - POKOPIA_AOC_BASE_ID);
+                fprintf(probe_log, "aoc: %u add-on%s installed\n", (unsigned)aoc_count, aoc_count == 1 ? "" : "s");
+#endif
+                if (!hzn_aoc_init(&slot->state.aoc, aoc_count ? aoc_indices : NULL, aoc_count))
                     stop("could not initialize add-on content service", slot->handle);
                 slot->state.aoc.write_guest = write_guest;
                 slot->state.aoc.copy_event = copy_aoc_event;
+#ifdef POKOPIA_GFX
+                slot->state.aoc.base_id = POKOPIA_AOC_BASE_ID;
+#endif
             } else if (type == SERVICE_PCTL) {
                 hzn_pctl_init(&slot->state.pctl);
             } else if (type == SERVICE_TIME && !init_clock_service(&slot->state.time)) {
@@ -6728,8 +6802,11 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             if (type == SERVICE_OFFLINE_APP &&
                 !init_offline_app(slot, bcat ? HZN_OFFLINE_BCAT_CREATOR : HZN_OFFLINE_NIFM_STATIC))
                 stop("could not initialize offline application service", slot->handle);
-            if (type == SERVICE_LDN)
-                hzn_ldn_init(&slot->state.ldn, HZN_LDN_CREATOR, &ldn_config);
+            if (type == SERVICE_LDN && !hzn_ldn_init(&slot->state.ldn, HZN_LDN_CREATOR, &ldn_config))
+                stop("could not initialize the Link Play service", slot->handle);
+            if (type == SERVICE_NGC &&
+                !hzn_ngc_init(&slot->state.ngc, strcmp(reply.service, "ngct:u") == 0 ? HZN_NGCT : HZN_NGC, &ngc_config))
+                stop("could not initialize the text filter service", slot->handle);
             if (type == SERVICE_FSP && !init_fsp(slot))
                 stop("could not initialize the filesystem service", slot->handle);
             if (type == SERVICE_ACCOUNT && !init_account(slot))
@@ -7506,6 +7583,12 @@ int pokopia_guest_probe(FILE *log)
     size_t save_root_bytes;
     if (getenv_s(&save_root_bytes, account_save_root, sizeof account_save_root, "POKOPIA_SAVE_ROOT"))
         return 1;
+#else
+    /* DLC installed from the player's own .nsp (Port settings > DLC). */
+    fprintf(probe_log, "DLC: %u add-on%s installed in " POKOPIA_DLC_STORE "\n", pokopia_dlc_scan(),
+            pokopia_dlc_count() == 1 ? "" : "s");
+    /* The save folder open to the console's FTP server: back up, move a save between the PS5 and a PC. */
+    fprintf(probe_log, "Save folder permissions opened: %d entries\n", hzn_save_open_permissions(account_save_root));
 #endif
 #endif
     memset(worker_tls_used, 0, sizeof worker_tls_used);

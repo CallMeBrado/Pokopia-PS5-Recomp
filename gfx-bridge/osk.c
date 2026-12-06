@@ -2,6 +2,7 @@
 #include "osk.h"
 #include "osk_font.h"
 #include "telemetry.h"
+#include "dlc.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -501,14 +502,23 @@ static void menu_change(PokopiaMenu *menu, int step)
         if (!menu->notice_shown && v->render_height != pokopia_render_height_running) {
             menu->notice = true;
             menu->notice_shown = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "Restart required");
+            snprintf(menu->notice_text, sizeof menu->notice_text,
+                     "The new render resolution takes effect the next time you launch the game.");
         }
         break;
     }
     case POKOPIA_MENU_LOGS:
         v->anonymous_logs = !v->anonymous_logs;
         break;
-    case POKOPIA_MENU_LINKPLAY:
-        v->link_play = !v->link_play;
+    case POKOPIA_MENU_DLC: /* A or Right: install the .nsp files in the DLC folder */
+        if (step > 0) {
+            char message[200];
+            const int installed = pokopia_dlc_import(message, sizeof message);
+            menu->notice = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "%s", installed > 0 ? "DLC installed" : "DLC");
+            snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
+        }
         break;
     case POKOPIA_MENU_UPDATES:
         if (step > 0) { /* A or Right opens the page */
@@ -731,8 +741,11 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return buffer;
     case POKOPIA_MENU_LOGS:
         return v->anonymous_logs ? "On" : "Off";
-    case POKOPIA_MENU_LINKPLAY:
-        return v->link_play ? "Internet" : "Off";
+    case POKOPIA_MENU_DLC:
+        if (!pokopia_dlc_count())
+            return "Install";
+        snprintf(buffer, size, "%u installed", pokopia_dlc_count());
+        return buffer;
     case POKOPIA_MENU_UPDATES:
         switch (__atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE)) {
         case POKOPIA_UPDATE_CURRENT:
@@ -859,7 +872,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
-        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "Updates", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "DLC", "Updates", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);
@@ -893,7 +906,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, vx + (vw - text_width(value, 0.65f * s)) / 2, vy + vh / 2 + (int)(20 * s), value, 0.65f * s,
                   value_ink);
         if (selected) {
-            if (row != POKOPIA_MENU_UPDATES) /* Updates only opens its page */
+            if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC) /* these only open or run */
                 draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
             draw_text(&c, vx + vw - (int)(18 * s) - text_width(">", 0.65f * s), vy + vh / 2 + (int)(20 * s), ">",
                       0.65f * s, value_ink);
@@ -923,12 +936,32 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         round_rect(&c, bx, by, bw, bh, (int)(24 * s), row_bg);
         round_rect(&c, bx, by, bw, (int)(110 * s), (int)(24 * s), band);
         fill(&c, bx, by + (int)(80 * s), bw, (int)(30 * s), band);
-        static const char *const title = "Restart required";
+        const char *title = menu->notice_title;
         draw_text(&c, bx + (bw - text_width(title, 0.8f * s)) / 2, by + (int)(76 * s), title, 0.8f * s, white);
-        static const char *const lines[] = {"The new render resolution takes effect", "the next time you launch the game."};
-        for (int i = 0; i < 2; ++i)
-            draw_text(&c, bx + (bw - text_width(lines[i], 0.62f * s)) / 2, by + (int)((190 + 70 * i) * s), lines[i],
-                      0.62f * s, ink);
+        /* the message, word-wrapped to three lines */
+        const char *p = menu->notice_text;
+        const int room = bw - (int)(80 * s);
+        for (int i = 0; i < 3 && *p; ++i) {
+            char line[200];
+            size_t n = 0, cut = 0;
+            while (p[n] && n + 1 < sizeof line) {
+                line[n] = p[n];
+                line[n + 1] = '\0';
+                if (text_width(line, 0.62f * s) > room)
+                    break;
+                if (p[n] == ' ')
+                    cut = n;
+                ++n;
+            }
+            if (p[n] && cut)
+                n = cut;
+            memcpy(line, p, n);
+            line[n] = '\0';
+            draw_text(&c, bx + (bw - text_width(line, 0.62f * s)) / 2, by + (int)((180 + 70 * i) * s), line, 0.62f * s, ink);
+            p += n;
+            while (*p == ' ')
+                ++p;
+        }
         static const char *const dismiss = "Press any button to continue";
         draw_text(&c, bx + (bw - text_width(dismiss, 0.5f * s)) / 2, by + bh - (int)(40 * s), dismiss, 0.5f * s, muted);
     }

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "applet.h"
+
+#include <stdio.h>
 #include "account_identity.h"
 #include "cmif.h"
 
@@ -131,7 +133,7 @@ static HznAppletReply new_object(HznApplet *applet, uint8_t *tls, size_t size,
 
 /* ------------------------------------------------- R85: library applets */
 
-enum { APPLET_SWKBD = 0x11, SWKBD_OUTPUT_BYTES = 0x7d8, SWKBD_CONFIG_BYTES = 0x3d4 };
+enum { APPLET_SWKBD = 0x11, APPLET_ERROR = 0x0e, SWKBD_OUTPUT_BYTES = 0x7d8, SWKBD_CONFIG_BYTES = 0x3d4 };
 
 static uint32_t storage_new(HznApplet *applet, uint64_t size, bool backed)
 {
@@ -274,7 +276,9 @@ static HznAppletReply library_applet_command(HznApplet *applet, uint8_t *tls, si
          * for the keyboard), then the mode and one more word (0x46). */
         if ((command == 0 || command == 3) && in_size >= 24) {
             const uint32_t applet_id = hzn_cmif_read32(payload) & (command == 3 ? 0xffffu : 0xffffffffu);
-            if (applet_id != APPLET_SWKBD)
+            /* The keyboard runs; the error applet (the game's communication error, Link Play) closes at once:
+             * the game goes on as after the player dismissed it. */
+            if (applet_id != APPLET_SWKBD && applet_id != APPLET_ERROR)
                 return boundary(command, object->id, object->type);
             for (unsigned i = 0; i < applet->library.in_count; ++i)
                 storage_release(applet, applet->library.in[i]);
@@ -316,6 +320,19 @@ static HznAppletReply library_applet_command(HznApplet *applet, uint8_t *tls, si
         return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &done, sizeof done) ? 0 : INVALID_COMBINATION);
     }
     case 10: /* Start: the keyboard runs here, to completion */
+        if (applet->library.applet_id == APPLET_ERROR && !applet->library.completed) {
+            /* the error's own input (after the common arguments) for the log */
+            int at = snprintf(applet->error_note, sizeof applet->error_note, "error applet closed at once; input");
+            for (unsigned i = 0; i < applet->library.in_count && at < (int)sizeof applet->error_note - 4; ++i) {
+                const HznAppletStorage *in = storage_at(applet, applet->library.in[i]);
+                at += snprintf(applet->error_note + at, sizeof applet->error_note - (size_t)at, " [%u]", i);
+                for (uint64_t k = 0; in && in->data && k < in->size && k < 24 && at < (int)sizeof applet->error_note - 3; ++k)
+                    at += snprintf(applet->error_note + at, sizeof applet->error_note - (size_t)at, "%02x", in->data[k]);
+            }
+            applet->library.completed = true;
+            if (applet->signal_event)
+                applet->signal_event(applet->event_opaque, HZN_APPLET_LIBRARY_STATE, true);
+        }
         if (applet->library.applet_id == APPLET_SWKBD && !applet->library.completed) {
             if (!run_swkbd(applet))
                 return reply_cmif(tls, size, true, OUT_OF_RESOURCE, NULL);

@@ -48,7 +48,7 @@ void pokopia_osk_draw(const PokopiaOsk *osk, uint8_t *pixels, unsigned width, un
 
 enum {
     POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_CAP,
-    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_UPDATES,
+    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_DLC, POKOPIA_MENU_UPDATES,
     POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
 };
 
@@ -57,7 +57,9 @@ typedef struct {
     unsigned row;
     int held_dx, held_dy;
     uint64_t next_repeat_ms;
-    bool notice;       /* the "applies next launch" pop-up is showing; any button closes it */
+    bool notice;       /* a pop-up is showing (notice_title / notice_text); any button closes it */
+    char notice_title[40];
+    char notice_text[200]; /* wrapped to the pop-up's width */
     bool notice_shown; /* it was shown in this opening of the menu (once is enough) */
     bool updates;      /* the Updates page is showing (A on Updates); B goes back to the list */
     unsigned scroll;   /* the Updates page's first line of notes */

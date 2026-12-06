@@ -6,6 +6,7 @@
 #include "cmif.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -31,9 +32,21 @@ static void say(HznLdn *s, const char *line)
         s->config.log(s->config.opaque, line);
 }
 
-void hzn_ldn_init(HznLdn *session, HznLdnKind kind, const HznLdnConfig *config)
+bool hzn_ldn_init(HznLdn *session, HznLdnKind kind, const HznLdnConfig *config)
 {
-    *session = (HznLdn){ .config = *config, .self = { .kind = kind, .open = true } };
+    HznLdnShared *shared = calloc(1, sizeof *shared);
+    *session = (HznLdn){ .config = *config, .shared = shared, .closed = shared == NULL };
+    if (!shared)
+        return false;
+    *shared = (HznLdnShared){ .refs = 1, .self = { .kind = kind, .open = true } };
+    return true;
+}
+
+void hzn_ldn_clone(HznLdn *session, const HznLdn *source)
+{
+    *session = (HznLdn){ .config = source->config, .shared = source->shared, .closed = source->shared == NULL };
+    if (session->shared)
+        ++session->shared->refs;
 }
 
 static void forget(HznLdnObject *o)
@@ -57,9 +70,14 @@ static void finalize_object(HznLdn *s, HznLdnObject *o)
 
 void hzn_ldn_close(HznLdn *session)
 {
-    finalize_object(session, &session->self);
-    for (size_t i = 0; i < HZN_LDN_MAX_OBJECTS; ++i)
-        finalize_object(session, &session->objects[i]);
+    HznLdnShared *shared = session->shared;
+    if (shared && --shared->refs == 0) {
+        finalize_object(session, &shared->self);
+        for (size_t i = 0; i < HZN_LDN_MAX_OBJECTS; ++i)
+            finalize_object(session, &shared->objects[i]);
+        free(shared);
+    }
+    session->shared = NULL;
     session->closed = true;
 }
 
@@ -351,11 +369,11 @@ static HznLdnReply hand_out(const Call *c, HznLdnKind kind)
 {
     HznLdn *s = c->s;
     if (c->domain) {
-        for (uint32_t i = 0; i < HZN_LDN_MAX_OBJECTS; ++i) {
-            if (s->objects[i].open)
+        for (uint32_t i = 1; i < HZN_LDN_MAX_OBJECTS; ++i) { /* 0 is the root */
+            if (s->shared->objects[i].open)
                 continue;
-            s->objects[i] = (HznLdnObject){ .kind = kind, .open = true };
-            const uint32_t id = i + 2; /* 1 is the root */
+            s->shared->objects[i] = (HznLdnObject){ .kind = kind, .open = true };
+            const uint32_t id = i + 1;
             return wrote(hzn_cmif_reply(c->tls, c->size, true, 0, &id));
         }
         return wrote(hzn_cmif_reply(c->tls, c->size, true, OUT_OF_RESOURCE, NULL));
@@ -390,13 +408,19 @@ static HznLdnReply control(HznLdn *s, uint8_t *tls, size_t size, const HznHipcRe
     const uint32_t command = hzn_cmif_read32(request->raw + 8);
     switch (command) {
     case 0: { /* ConvertCurrentObjectToDomain: the session's object becomes the root */
-        if (!s->domain) {
-            s->domain = true;
-            s->objects[0] = s->self;
-            s->self = (HznLdnObject){0};
+        if (!s->shared->domain) {
+            s->shared->domain = true;
+            s->shared->objects[0] = s->shared->self;
+            s->shared->self = (HznLdnObject){0};
         }
         const uint32_t root = 1;
         return wrote(hzn_cmif_reply(tls, size, false, 0, &root));
+    }
+    case 2: case 4: { /* CloneCurrentObject(Ex): another session to the same object or domain (the SDK clones before use) */
+        if (request->raw_size < (command == 4 ? 20u : 16u))
+            return handled(INVALID_COMBINATION);
+        const uint32_t handle = s->config.clone_session(s->config.opaque, s);
+        return wrote(hzn_cmif_reply_move_handle(tls, size, false, handle ? 0 : OUT_OF_RESOURCE, handle));
     }
     case 3: { /* QueryPointerBufferSize */
         const uint32_t capacity = 0x8000;
@@ -409,7 +433,7 @@ static HznLdnReply control(HznLdn *s, uint8_t *tls, size_t size, const HznHipcRe
 
 HznLdnReply hzn_ldn_send_sync(HznLdn *s, uint8_t *tls, size_t size)
 {
-    if (s->closed)
+    if (s->closed || !s->shared)
         return handled(INVALID_OBJECT);
     if (!tls || size < 8)
         return handled(INVALID_COMBINATION);
@@ -429,13 +453,13 @@ HznLdnReply hzn_ldn_send_sync(HznLdn *s, uint8_t *tls, size_t size)
     if (request.raw_size < 16)
         return handled(INVALID_COMBINATION);
 
-    Call c = { .s = s, .tls = tls, .size = size, .domain = s->domain, .request = &request };
+    Call c = { .s = s, .tls = tls, .size = size, .domain = s->shared->domain, .request = &request };
     const uint8_t *cmif = request.raw;
     size_t bytes = request.raw_size;
-    HznLdnObject *o = &s->self;
-    if (s->domain) {
+    HznLdnObject *o = &s->shared->self;
+    if (s->shared->domain) {
         const uint32_t header = hzn_cmif_read32(cmif), id = hzn_cmif_read32(cmif + 4);
-        HznLdnObject *target = id >= 1 && id <= HZN_LDN_MAX_OBJECTS && s->objects[id - 1].open ? &s->objects[id - 1] : NULL;
+        HznLdnObject *target = id >= 1 && id <= HZN_LDN_MAX_OBJECTS && s->shared->objects[id - 1].open ? &s->shared->objects[id - 1] : NULL;
         if ((header & 0xff) == 2) { /* close the object */
             if (target)
                 finalize_object(s, target);

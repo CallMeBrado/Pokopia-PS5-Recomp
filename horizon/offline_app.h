@@ -21,7 +21,11 @@ struct HznOfflineApp {
     HznOfflineAppClone clone;
     void *opaque;
     uint32_t next_id, objects[8];
+    uint8_t object_kinds[8]; /* nifm: 0 IGeneralService, 1 IRequest */
     bool domain, root_open;
+    /* nifm IRequest: a readable handle to one of its two state events (never signalled: no request is accepted). */
+    uint32_t (*copy_request_event)(void *opaque, unsigned which);
+    char note[96]; /* nifm: the last IGeneralService / IRequest command and its first argument words, for the log */
 };
 
 typedef struct {

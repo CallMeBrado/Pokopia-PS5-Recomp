@@ -21,6 +21,8 @@ typedef struct {
     HznAocWrite write_guest;
     HznAocCopyEvent copy_event;
     void *opaque;
+    /* The title's add-on base id (program id + 0x1000): GetAddOnContentBaseId. */
+    uint64_t base_id;
 } HznAoc;
 
 typedef enum { HZN_AOC_REPLY, HZN_AOC_BOUNDARY } HznAocReplyKind;

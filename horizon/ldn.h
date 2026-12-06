@@ -13,6 +13,7 @@
 #include "coop.h"
 
 typedef enum { HZN_LDN_CREATOR, HZN_LDN_SERVICE, HZN_LDN_MONITOR } HznLdnKind;
+typedef struct HznLdn HznLdn;
 
 typedef struct {
     void *opaque;
@@ -20,6 +21,8 @@ typedef struct {
     coop_node *(*node)(void *opaque);
     /* A new session for an object the creator hands out (no domain): its handle, 0 when the table is full. */
     uint32_t (*open_object)(void *opaque, HznLdnKind kind);
+    /* A clone of a session (the same object or domain): its handle, 0 when the table is full. */
+    uint32_t (*clone_session)(void *opaque, const HznLdn *source);
     /* A readable handle to the state-change event (the module signals it). */
     uint32_t (*copy_state_event)(void *opaque);
     /* A host pointer to size bytes of guest memory, or NULL. */
@@ -38,21 +41,29 @@ typedef struct {
     uint8_t latest[8]; /* NodeLatestUpdate flags since the last GetNetworkInfoLatestUpdate */
 } HznLdnObject;
 
+/* What a session and its clones share: the object, or the domain and its objects. */
 typedef struct {
-    HznLdnConfig config;
-    bool closed, domain;
+    size_t refs;
+    bool domain;
     HznLdnObject self;                             /* the session's own object (no domain) */
     HznLdnObject objects[HZN_LDN_MAX_OBJECTS];     /* domain object id i + 1 */
-} HznLdn;
+} HznLdnShared;
+
+struct HznLdn {
+    HznLdnConfig config;
+    HznLdnShared *shared;
+    bool closed;
+};
 
 typedef struct {
     bool handled;
     uint32_t result, command;
 } HznLdnReply;
 
-void hzn_ldn_init(HznLdn *session, HznLdnKind kind, const HznLdnConfig *config);
+bool hzn_ldn_init(HznLdn *session, HznLdnKind kind, const HznLdnConfig *config);
+void hzn_ldn_clone(HznLdn *session, const HznLdn *source);
 HznLdnReply hzn_ldn_send_sync(HznLdn *session, uint8_t *tls, size_t size);
-/* The session closed: open service objects leave the network and finalize. */
+/* The session closed; with its last clone, open service objects leave the network and finalize. */
 void hzn_ldn_close(HznLdn *session);
 
 #endif

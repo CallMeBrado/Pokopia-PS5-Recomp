@@ -702,3 +702,56 @@ uint32_t hzn_save_free_space(const char *root, uint64_t uid_hi, uint64_t uid_lo,
     *bytes = remaining;
     return 0;
 }
+
+#ifndef _WIN32
+#ifndef DT_DIR
+#define DT_DIR 4 /* FreeBSD dirent types: the PS5 SDK headers leave them out */
+#define DT_REG 8
+#endif
+static int open_permissions(const char *path, int depth)
+{
+    if (depth > 8)
+        return 0;
+    DIR *dir = opendir(path);
+    if (!dir)
+        return -1;
+    int changed = chmod(path, 0777) == 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        char child[HZN_SAVE_PATH_MAX];
+        if (snprintf(child, sizeof child, "%s/%s", path, entry->d_name) >= (int)sizeof child)
+            continue;
+        /* The entry's own type first: lstat is not dependable in the PS5's sandbox. */
+        bool is_dir = entry->d_type == DT_DIR, is_file = entry->d_type == DT_REG;
+        struct stat info;
+        if (!is_dir && !is_file) {
+            if (stat(child, &info))
+                continue;
+            is_dir = S_ISDIR(info.st_mode);
+            is_file = S_ISREG(info.st_mode);
+        }
+        if (is_dir) {
+            const int below = open_permissions(child, depth + 1);
+            if (below > 0)
+                changed += below;
+        } else if (is_file) {
+            changed += chmod(child, 0666) == 0;
+        }
+    }
+    closedir(dir);
+    return changed;
+}
+
+int hzn_save_open_permissions(const char *root)
+{
+    return root ? open_permissions(root, 0) : -1;
+}
+#else
+int hzn_save_open_permissions(const char *root)
+{
+    (void)root;
+    return 0;
+}
+#endif

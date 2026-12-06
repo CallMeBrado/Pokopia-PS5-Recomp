@@ -21,6 +21,7 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 - **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
   during supported Pokémon conversations. Text entry uses an on-screen keyboard.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
+- **DLC**: the Expansion Pass from your own decrypted `.nsp`, installed in Port settings (see [DLC](#dlc)).
 - **Render resolution** of 720p, 900p, 1080p (the game's native size), 1296p or an experimental 1440p.
   1296p is the sharpest setting that holds 60 FPS outdoors; 1440p runs at about 55 FPS there.
 - **Standalone Windows builder** with automatic home-screen icon selection, a built-in fallback, and
@@ -107,17 +108,16 @@ debug overlays, and turn anonymous reports on or off. A new render resolution ap
 the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
 
-## Link Play (experimental)
+## DLC
 
-The game's own Link Play works over the internet: on the PC in your first house, choose **Link Play**, then
-**Local connection**. **Invite Others to Visit** opens your island to visitors; **Visit a Friend** lists the open
-islands of PS5 players and of PC players on [Recompia](https://github.com/Dittobyte/Recompia). When the game asks
-whether to set a Link Code, a code keeps your island private: it still shows in the list, but only players who
-type the code can join.
+The Expansion Pass works with your own dump of it, a **decrypted** `.nsp` (for example
+`Pokopia DLC [0400A3A01EE4D001].nsp`):
 
-Games meet through Recompia's public relay, used with the Recompia team's permission. The relay sees each
-player's IP address and passes the game's messages along; the messages are checked against tampering but not
-encrypted. Each player needs their own save. Turn Link Play off under **Port settings > Link Play**.
+1. Copy the `.nsp` by FTP to `/data/pokopia/dlc/` on the PS5 (create the folder if it is missing).
+2. In the game, open **Port settings**, choose **DLC** and press the confirm button. The port checks the file
+   and installs the add-on; an encrypted `.nsp`, or one for another game, is refused with a message.
+3. Restart the game. **DLC** in Port settings then shows how many add-ons are installed, and you can delete
+   the `.nsp`.
 
 ![In-game Port settings menu with controls for prompts, frame rate, upscaling, and overlays](docs/screenshots/port-settings.webp)
 

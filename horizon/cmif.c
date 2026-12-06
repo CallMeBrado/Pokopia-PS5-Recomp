@@ -363,3 +363,28 @@ HznGuestBuffer hzn_hipc_out(const HznHipcRequest *request, unsigned index)
         return request->c[index];
     return index < request->receives ? request->b[index] : (HznGuestBuffer){0};
 }
+
+bool hzn_cmif_reply_copy_handles(uint8_t *tls, size_t size, bool domain, uint32_t result,
+                                 const uint32_t *handles, unsigned count, const void *payload, size_t payload_size)
+{
+    if (result || !count)
+        return write_reply(tls, size, domain, result, result ? NULL : payload, result ? 0 : payload_size, 0, 0, 0);
+    if (count > 4 || !handles || payload_size > 0x100)
+        return false;
+    const size_t start = 8 + 4 + 4 * count, pad = (16 - start % 16) % 16, headers = domain ? 32 : 16;
+    const size_t raw_bytes = pad + headers + ((payload_size + 3) & ~(size_t)3), total = start + raw_bytes;
+    if (size < total)
+        return false;
+    memset(tls, 0, total);
+    write32(tls + 4, (uint32_t)(raw_bytes / 4) | 0x80000000u);
+    write32(tls + 8, count << 1);
+    for (unsigned i = 0; i < count; ++i)
+        write32(tls + 12 + 4 * i, handles[i]);
+    uint8_t *data = tls + start + pad;
+    uint8_t *sfco = data + (domain ? 16 : 0);
+    write32(sfco, HZN_SFCO);
+    write32(sfco + 8, 0);
+    if (payload_size)
+        memcpy(sfco + 16, payload, payload_size);
+    return true;
+}

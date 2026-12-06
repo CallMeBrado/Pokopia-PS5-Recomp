@@ -72,6 +72,9 @@ bool hzn_cmif_reply_copy_handle(uint8_t *tls, size_t size, bool domain,
                                uint32_t result, uint32_t handle);
 bool hzn_cmif_reply_copy_handle_data(uint8_t *tls, size_t size, uint32_t result,
                                    uint32_t handle, const void *payload, size_t payload_size);
+/* Up to four copied handles and an optional payload. */
+bool hzn_cmif_reply_copy_handles(uint8_t *tls, size_t size, bool domain, uint32_t result,
+                                 const uint32_t *handles, unsigned count, const void *payload, size_t payload_size);
 bool hzn_cmif_reply_move_handle(uint8_t *tls, size_t size, bool domain,
                                uint32_t result, uint32_t handle);
 bool hzn_cmif_reply_move_handle_data(uint8_t *tls, size_t size, uint32_t result,

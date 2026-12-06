@@ -30,6 +30,9 @@ struct HznFsp {
     void *opaque;
     FILE *read_log;
     uint32_t storage_objects[16];
+    /* DLC: an add-on's RomFS (gfx-bridge/dlc.c), opened by OpenDataStorageByDataId: object id and add-on id */
+    uint32_t aoc_objects[4];
+    uint64_t aoc_ids[4];
     uint32_t save_objects[8];
     HznSaveFile files[16];
     uint32_t next_object_id;

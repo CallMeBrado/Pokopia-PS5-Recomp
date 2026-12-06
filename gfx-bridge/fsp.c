@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "fsp.h"
 #include "romfs.h"
+#include "dlc.h"
 #include "../horizon/cmif.h"
 #include "../horizon/account_identity.h"
 #include "../horizon/save_store.h"
@@ -198,6 +199,65 @@ static HznFspReply open_storage(HznFsp *fsp, uint8_t *tls, size_t size)
         fsp->romfs_verified = true;
     }
     return add_object(fsp, tls, size, FIND_OBJECT(fsp->storage_objects, 0));
+}
+
+/* OpenDataStorageByDataId (u8 storage id, u64 data id): an installed add-on's RomFS, else not found. */
+static HznFspReply open_add_on(HznFsp *fsp, uint8_t *tls, size_t size, const HznCmifRequest *request, size_t in_size)
+{
+    if (in_size < 32 || request->has_pid || request->has_copy_handle || request->has_buffer_descriptors)
+        return svc_result(INVALID_COMBINATION);
+    const uint64_t data_id = hzn_cmif_read64(request->raw + 40);
+    if (fsp->read_log) {
+        fprintf(fsp->read_log, "fsp: open data storage %#" PRIx64 " (storage %u): %s\n", data_id,
+                (unsigned)request->raw[32], pokopia_dlc_find(data_id) ? "installed add-on" : "not installed");
+        fflush(fsp->read_log);
+    }
+    if (!pokopia_dlc_find(data_id))
+        return reply_cmif(tls, size, true, FS_TARGET_NOT_FOUND, NULL);
+    for (size_t i = 0; i < sizeof fsp->aoc_objects / sizeof fsp->aoc_objects[0]; ++i) {
+        if (fsp->aoc_objects[i])
+            continue;
+        HznFspReply reply = add_object(fsp, tls, size, &fsp->aoc_objects[i]);
+        if (!reply.result)
+            fsp->aoc_ids[i] = data_id;
+        return reply;
+    }
+    return reply_cmif(tls, size, true, OUT_OF_RESOURCE, NULL);
+}
+
+/* IStorage on an add-on: Read (offset, size; output buffer), Flush, GetSize. */
+static HznFspReply add_on_storage(HznFsp *fsp, uint8_t *tls, size_t size, const HznCmifRequest *request,
+                                  size_t in_size, uint32_t command, uint64_t data_id)
+{
+    const PokopiaDlc *dlc = pokopia_dlc_find(data_id);
+    if (!dlc)
+        return reply_cmif(tls, size, true, FS_TARGET_NOT_FOUND, NULL);
+    if (command == 0) {
+        if (in_size != 32 || !request->has_output_buffer || request->has_pid || request->has_copy_handle)
+            return svc_result(INVALID_COMBINATION);
+        const uint64_t offset = hzn_cmif_read64(request->raw + 32), bytes = hzn_cmif_read64(request->raw + 40);
+        if (offset > dlc->size || bytes > dlc->size - offset)
+            return reply_cmif(tls, size, true, FS_OUT_OF_RANGE, NULL);
+        if (bytes > request->output.size || bytes > SIZE_MAX)
+            return reply_cmif(tls, size, true, FS_INVALID_ARGUMENT, NULL);
+        if (bytes) {
+            void *output = fsp->write_guest ? fsp->write_guest(fsp->opaque, request->output.address, (size_t)bytes) : NULL;
+            if (!output)
+                return svc_result(INVALID_ADDRESS);
+            if (!pokopia_dlc_read(data_id, offset, output, (size_t)bytes))
+                return reply_cmif(tls, size, true, FS_GENERIC_FAILURE, NULL);
+        }
+        return reply_cmif(tls, size, true, 0, NULL);
+    }
+    if (command == 2 || command == 4) {
+        if (in_size != 16 || request->has_pid || request->has_copy_handle || request->has_buffer_descriptors)
+            return svc_result(INVALID_COMBINATION);
+        if (command == 2)
+            return reply_cmif(tls, size, true, 0, NULL);
+        const uint64_t bytes = dlc->size;
+        return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &bytes, sizeof bytes) ? 0 : INVALID_COMBINATION);
+    }
+    return boundary(command, 0, storage_type);
 }
 
 static HznFspReply open_save(HznFsp *fsp, uint8_t *tls, size_t size,
@@ -532,6 +592,7 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
     uint32_t id = hzn_cmif_read32(raw + 4);
     bool root = id == DOMAIN_ROOT && fsp->root_open;
     uint32_t *object = id > DOMAIN_ROOT ? FIND_OBJECT(fsp->storage_objects, id) : NULL;
+    uint32_t *add_on = id > DOMAIN_ROOT ? FIND_OBJECT(fsp->aoc_objects, id) : NULL;
     uint32_t *save = id > DOMAIN_ROOT ? FIND_OBJECT(fsp->save_objects, id) : NULL;
     HznSaveFile *file = id > DOMAIN_ROOT ? find_save_file(fsp, id) : NULL;
     uint32_t header = hzn_cmif_read32(raw);
@@ -544,12 +605,14 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
             if (result)
                 return reply_cmif(tls, size, true, result, NULL);
         }
-        HznFspReply reply = reply_cmif(tls, size, true, root || object || save || file ? 0 : INVALID_OBJECT, NULL);
+        HznFspReply reply = reply_cmif(tls, size, true, root || object || add_on || save || file ? 0 : INVALID_OBJECT, NULL);
         if (!reply.result) {
             if (root)
                 fsp->root_open = false;
             if (object)
                 *object = 0;
+            if (add_on)
+                *add_on = 0;
             if (save)
                 *save = 0;
             if (file)
@@ -576,6 +639,8 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
         }
         if (command == 51)  /* OpenSaveDataFileSystem */
             return open_save(fsp, tls, size, &request, in_size);
+        if (command == 202) /* OpenDataStorageByDataId: DLC */
+            return open_add_on(fsp, tls, size, &request, in_size);
         if (command == 200) {
             if (in_size != 16 || request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
                 return svc_result(INVALID_COMBINATION);
@@ -634,6 +699,9 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
         }
         return boundary(command, id, file_type);
     }
+    if (add_on)
+        return add_on_storage(fsp, tls, size, &request, in_size, command,
+                              fsp->aoc_ids[add_on - fsp->aoc_objects]);
     if (!object)
         return reply_cmif(tls, size, true, INVALID_OBJECT, NULL);
     if (command == 0)

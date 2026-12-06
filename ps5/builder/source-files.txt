@@ -8,6 +8,8 @@ gfx-bridge/account.c
 gfx-bridge/account.h
 gfx-bridge/build-romfs-index.py
 gfx-bridge/debug_overlay_pixels.h
+gfx-bridge/dlc.c
+gfx-bridge/dlc.h
 gfx-bridge/fsp.c
 gfx-bridge/fsp.h
 gfx-bridge/fsr_shaders.h
@@ -108,6 +110,8 @@ horizon/live_shared.c
 horizon/live_shared.h
 horizon/lm.c
 horizon/lm.h
+horizon/ngc.c
+horizon/ngc.h
 horizon/offline_app.c
 horizon/offline_app.h
 horizon/pctl.c

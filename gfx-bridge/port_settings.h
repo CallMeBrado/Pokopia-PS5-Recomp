@@ -24,8 +24,8 @@ typedef struct {
                              * (experimental); read at boot, so a change applies after a restart. 1296p holds
                              * 60 fps where 1440p is GPU-limited (55-57 fps outdoors, 2026-12-03) */
     bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
-    bool link_play;      /* Link Play over the internet through Recompia's public relay (gfx-bridge/linkplay.c); on by
-                          * default, and it only connects while the game's Link Play is open */
+    bool link_play;      /* Link Play over the internet through Recompia's public relay (gfx-bridge/linkplay.c); off
+                          * and out of the menu until it is tested on consoles (link_play = 1 in the ini turns it on) */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;

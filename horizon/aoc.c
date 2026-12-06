@@ -97,14 +97,20 @@ HznAocReply hzn_aoc_send_sync(HznAoc *aoc, void *buffer, size_t size)
             return svc_result(INVALID_COMBINATION);
         return list_content(aoc, tls, size, &request);
     case CHECK_ADD_ON_CONTENT_MOUNT_STATUS:
-        /* SDK ClientProcessId is PID plus a zero u64 input. The mount check is
-         * complete with an empty inventory. A populated catalog needs mounts. */
+        /* SDK ClientProcessId is PID plus a zero u64 input. Installed add-ons
+         * (gfx-bridge/dlc.c) are served by fsp OpenDataStorageByDataId at once,
+         * so the check passes with or without them. */
         if (!request.has_pid || request.has_copy_handle || request.has_buffer_descriptors ||
             request.raw_size != 28 || hzn_cmif_read64(request.raw + 16) != 0)
             return svc_result(INVALID_COMBINATION);
-        if (aoc->content_count)
-            return boundary(command);
         return svc_result(hzn_cmif_reply(tls, size, false, 0, NULL) ? 0 : INVALID_COMBINATION);
+    case 4: case 5: { /* GetAddOnContentBaseId(ByApplicationId) */
+        if (request.has_copy_handle || request.has_buffer_descriptors)
+            return svc_result(INVALID_COMBINATION);
+        const uint64_t base = command == 4 && request.raw_size >= 24
+            ? hzn_cmif_read64(request.raw + 16) + 0x1000 : aoc->base_id;
+        return svc_result(hzn_cmif_reply_data(tls, size, false, 0, &base, sizeof base) ? 0 : INVALID_COMBINATION);
+    }
     case GET_LIST_CHANGED_EVENT:
     case GET_LIST_CHANGED_EVENT_WITH_PID: {
         bool with_pid = command == GET_LIST_CHANGED_EVENT_WITH_PID;

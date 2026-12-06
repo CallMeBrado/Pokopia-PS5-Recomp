@@ -24,7 +24,7 @@ c_sources=(
    gpu-present/present.c gpu-present/frame_capture.c gpu-present/debug_mailbox.c
    horizon/stack_source.c horizon/audio_device.c horizon/audio_out.c horizon/hwopus.c horizon/bsd_ssl.c
    horizon/stpl.c horizon/offline_app.c horizon/hid.c horizon/hid_ps4.c horizon/debug_pad.c horizon/save_store.c
-   horizon/ldn.c gfx-bridge/linkplay.c
+   horizon/ldn.c horizon/ngc.c gfx-bridge/linkplay.c gfx-bridge/dlc.c
    third_party/pokopia-coop/coop_ldn.c third_party/pokopia-coop/coop_vnet.c third_party/pokopia-coop/coop_mpnet.c
    third_party/pokopia-coop/coop_plat.c third_party/pokopia-coop/coop_disc.c third_party/pokopia-coop/coop_auth.c
    third_party/pokopia-coop/coop_interact.c third_party/pokopia-coop/coop_xlist.c

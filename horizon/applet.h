@@ -103,6 +103,8 @@ typedef struct {
     /* R85: an unknown library-applet command answered with success (for the log). */
     uint32_t noted_command;
     const char *noted_type;
+    /* The error applet (0x0E) closes as soon as it starts; its input, in hex, is kept here for the log. */
+    char error_note[200];
     struct {
         uint32_t applet_id, in[4], out[2];
         unsigned in_count, out_count;

@@ -8,7 +8,7 @@
 PokopiaSettings pokopia_settings = {
     .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
     .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-    .render_height = 1080, .anonymous_logs = true, .link_play = true,
+    .render_height = 1080, .anonymous_logs = true, .link_play = false,
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
@@ -23,7 +23,7 @@ void pokopia_settings_defaults(PokopiaSettings *settings)
     *settings = (PokopiaSettings){
         .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
         .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-        .render_height = 1080, .anonymous_logs = true, .link_play = true,
+        .render_height = 1080, .anonymous_logs = true, .link_play = false,
     };
 }
 
