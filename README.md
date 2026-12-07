@@ -33,7 +33,16 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 
 **From RecompStore (no PC needed):** install **Pokopia (PS5)** from RecompStore. It contains the
 port and the translated game code, but none of the game's files: you add those from your own dump
-(see the requirements below). Copy your dump's `updates/655360/exefs` and `updates/655360/romfs`
+(see the requirements below).
+
+The easiest way to add them: start the game. Without game files it opens a setup screen with a web
+address (for example `http://192.168.1.20:8080`). Open that address in a browser on a computer on the
+same network and send your `.nup`, or the `exefs` and `romfs` folders from `updates/655360`. The same
+page takes your DLC `.nsp` and a save (the folder with `G00`, `S00` and `B00`). When the files are in,
+press **Restart game** on the TV. Uploads go through the console's FTP server, which the game starts
+for the setup if none is running.
+
+Other ways: copy your dump's `updates/655360/exefs` and `updates/655360/romfs`
 folders to a USB drive, then pick them in RecompStore > Pokopia (PS5) > Your game files. Or copy
 both folders by FTP into `/data/homebrew/PPSA94011/game/`, so you have `game/exefs/main` and
 `game/romfs/LI_C0_R.IDX`. The first start checks your files are the right version. Store updates
@@ -112,6 +121,8 @@ port saves these options at `/data/pokopia/port-settings.ini`.
 
 The Expansion Pass works with your own dump of it, a **decrypted** `.nsp` (for example
 `Pokopia DLC [0400A3A01EE4D001].nsp`):
+
+Send it from the setup page (above), or:
 
 1. Copy the `.nsp` by FTP to `/data/pokopia/dlc/` on the PS5 (create the folder if it is missing).
 2. In the game, open **Port settings**, choose **DLC** and press the confirm button. The port checks the file
