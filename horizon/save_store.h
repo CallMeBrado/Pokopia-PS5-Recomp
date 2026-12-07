@@ -34,6 +34,21 @@ uint32_t hzn_save_open_write(const char *root, uint64_t uid_hi, uint64_t uid_lo,
 uint32_t hzn_save_write_file(const char *root, uint64_t uid_hi, uint64_t uid_lo, FILE *stream,
                              uint64_t offset, const void *data, size_t bytes, bool allow_append, bool flush);
 uint32_t hzn_save_flush(FILE *stream);
+/* 1.3.2: the save commands a long session reached ("unsupported filesystem command" after 1-4 hours). */
+enum { HZN_SAVE_DELETE_EMPTY, HZN_SAVE_DELETE_RECURSIVE, HZN_SAVE_DELETE_CONTENTS };
+uint32_t hzn_save_delete_file(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path);
+uint32_t hzn_save_delete_directory(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                                   int how);
+uint32_t hzn_save_rename(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *from, const char *to,
+                         bool directory);
+/* Resize an open file (flushed first) through its path: fileno() is not usable on the PS5. */
+uint32_t hzn_save_set_size(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                           FILE *stream, uint64_t size);
+uint32_t hzn_save_total_space(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                              uint64_t *bytes);
+/* created, modified, accessed (POSIX seconds) */
+uint32_t hzn_save_timestamps(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                             uint64_t times[3]);
 uint32_t hzn_save_commit(const char *root, uint64_t uid_hi, uint64_t uid_lo);
 /* Every folder and file under root becomes readable and writable by other processes (folders 0777, files 0666),
  * so the console's FTP server can back up, export and replace the save. POSIX only; once at start. Returns the

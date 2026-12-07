@@ -806,7 +806,13 @@ void pokopia_telemetry_final(int closing)
     if (!closing) {
         const int fd = open(log_path, O_RDONLY);
         if (fd >= 0) {
-            const ssize_t got = pread(fd, tail, sizeof tail, log_sent);
+            /* 1.3.2: the end of the log, where the stop line is. Reading on from the last uploaded byte gave text
+             * from near the upload cap after a long session, so stops after hours of play lost their command. */
+            off_t from = log_sent;
+            const off_t end = lseek(fd, 0, SEEK_END);
+            if (end > from + (off_t)sizeof tail)
+                from = end - (off_t)sizeof tail;
+            const ssize_t got = pread(fd, tail, sizeof tail, from);
             close(fd);
             if (got > 0)
                 tail_size = (size_t)got;

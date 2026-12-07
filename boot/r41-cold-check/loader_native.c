@@ -1879,7 +1879,10 @@ static _Noreturn void stop(const char *reason, uint64_t detail)
     fprintf(probe_log, "STOP %s detail=%#" PRIx64 " guest-function=%#" PRIx64 " lr=%#" PRIx64 "\n",
             reason, detail, context->fn, context->x[30]);
 #if defined(__PROSPERO__)
-    pokopia_telemetry_stopped(reason);
+    /* 1.3.2: the command number goes with the reason, so a report keeps it even without the log's stop line. */
+    static char reported[96];
+    snprintf(reported, sizeof reported, "%s %#" PRIx64, reason, detail);
+    pokopia_telemetry_stopped(reported);
 #endif
 #ifdef POKOPIA_GFX
     pokopia_vk_ledger_report(probe_log, reason);

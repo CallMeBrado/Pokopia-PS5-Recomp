@@ -329,6 +329,79 @@ static HznTimeReply to_posix(HznTime *time, const HznCmifRequest *request, uint8
     return svc_result(0);
 }
 
+/* 1.3.2: the rule-based time-zone commands, which pass the rule in a buffer the strict parsers below reject:
+ * LoadTimeZoneRule (4) gives an empty rule, and ToCalendarTime (100) / ToPosixTime (201) convert as UTC whatever
+ * rule they get, like the device-rule versions (101, 202). Command 4 stopped a 1.3.1 game. Returns false when
+ * the request is not one of them. */
+static bool timezone_rule_command(HznTime *time, uint8_t *tls, size_t size, HznTimeReply *out)
+{
+    HznHipcRequest h;
+    if (!time->domain || !time->write_guest || !hzn_hipc_parse(tls, size, &h) || (h.type != 4 && h.type != 6) ||
+        h.raw_size < 32 || h.raw[0] != 1)
+        return false;
+    const uint32_t id = hzn_cmif_read32(h.raw + 4);
+    const size_t in_size = hzn_cmif_read32(h.raw) >> 16;
+    if (id <= DOMAIN_ROOT || !find_timezone(time, id) || in_size < 16 || in_size > h.raw_size - 16 ||
+        hzn_cmif_read32(h.raw + 16) != HZN_SFCI)
+        return false;
+    const uint32_t command = hzn_cmif_read32(h.raw + 24);
+    if (command == 4) { /* LoadTimeZoneRule(LocationName) -> TimeZoneRule (B buffer) */
+        if (h.receives != 1 || !h.b[0].address || !h.b[0].size)
+            return false;
+        void *rule = time->write_guest(time->opaque, h.b[0].address, h.b[0].size);
+        if (!rule) {
+            *out = svc_result(INVALID_ADDRESS);
+            return true;
+        }
+        memset(rule, 0, h.b[0].size);
+        *out = reply_cmif(tls, size, true, 0, NULL);
+        return true;
+    }
+    if (command == 100) { /* ToCalendarTime(posix, TimeZoneRule A buffer) */
+        if (in_size < 24)
+            return false;
+        int64_t posix;
+        memcpy(&posix, h.raw + 32, sizeof posix);
+        CalendarResult calendar;
+        if (!utc_calendar(posix, &calendar)) {
+            *out = reply_cmif(tls, size, true, TIME_ZONE_CONVERSION_FAILED, NULL);
+            return true;
+        }
+        *out = svc_result(hzn_cmif_reply_data(tls, size, true, 0, &calendar, sizeof calendar) ? 0 : INVALID_COMBINATION);
+        return true;
+    }
+    if (command == 201) { /* ToPosixTime(CalendarTime, TimeZoneRule A buffer) -> posix list (C buffer) */
+        if (in_size < 16 + sizeof(CalendarTime) || h.lists != 1 || h.c[0].size < sizeof(int64_t))
+            return false;
+        CalendarTime calendar;
+        memcpy(&calendar, h.raw + 32, sizeof calendar);
+        int64_t posix;
+        const uint32_t count = utc_posix(&calendar, &posix) ? 1 : 0;
+        void *output = NULL;
+        if (count) {
+            output = time->write_guest(time->opaque, h.c[0].address, sizeof posix);
+            if (!output) {
+                *out = svc_result(INVALID_ADDRESS);
+                return true;
+            }
+            const uintptr_t address = (uintptr_t)output, message = (uintptr_t)tls;
+            if (address >= message ? address - message < size : message - address < sizeof posix) {
+                *out = svc_result(INVALID_COMBINATION);
+                return true;
+            }
+        }
+        if (!hzn_cmif_reply_data(tls, size, true, 0, &count, sizeof count)) {
+            *out = svc_result(INVALID_COMBINATION);
+            return true;
+        }
+        if (output)
+            memcpy(output, &posix, sizeof posix);
+        *out = svc_result(0);
+        return true;
+    }
+    return false;
+}
+
 HznTimeReply hzn_time_send_sync(HznTime *time, void *buffer, size_t size)
 {
     if (!time || !buffer)
@@ -344,6 +417,10 @@ HznTimeReply hzn_time_send_sync(HznTime *time, void *buffer, size_t size)
         time->closed = true;
         return svc_result(0);
     }
+
+    HznTimeReply rule_reply;
+    if (timezone_rule_command(time, tls, size, &rule_reply))
+        return rule_reply;
 
     HznCmifRequest request;
     const bool pointer_output = !hzn_cmif_parse_with_output(tls, size, &request);

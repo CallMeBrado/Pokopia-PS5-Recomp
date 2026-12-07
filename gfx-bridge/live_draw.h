@@ -132,7 +132,9 @@ typedef struct {
 } PokopiaGenericDraw;
 
 /* R73: general compute dispatch (see live_draw_generic.inc). */
-enum { POKOPIA_COMPUTE_UNIFORMS = 8, POKOPIA_COMPUTE_STORAGE = 8, POKOPIA_COMPUTE_TEXTURES = 8,
+/* 1.3.2: 16 storage buffers and 16 textures (one compute shader binds 16 storage buffers, seven bind textures in
+ * slots 29-31; their dispatches were dropped, and with them effects in some areas). */
+enum { POKOPIA_COMPUTE_UNIFORMS = 8, POKOPIA_COMPUTE_STORAGE = 16, POKOPIA_COMPUTE_TEXTURES = 16,
        POKOPIA_COMPUTE_IMAGES = 8 };
 
 typedef struct {

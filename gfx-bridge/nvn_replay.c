@@ -81,7 +81,7 @@ typedef struct {
     uint32_t groups[3];
     /* R73: general dispatch: every compute binding, in NVN slot order. */
     bool generic;
-    uint64_t sampler_pool, textures[8], images[8];
+    uint64_t sampler_pool, textures[TEXTURE_SLOTS], images[8]; /* 1.3.2: all 32 texture slots */
     BufferRange uniforms[8], ssbo[COMPUTE_STORAGE_SLOTS];
 } ComputeDispatch;
 
@@ -1020,7 +1020,9 @@ static NvnFrontReplyKind bind_compute_program(NvnReplay *replay, Recording *reco
     } else {
         /* R55: bind compute programs whose resource layout the bridge does not
          * model; record_dispatch()/run_compute() skip their dispatches. */
-        if (stage.resources && compute_abi(&stage) == COMPUTE_UNSUPPORTED) {
+        /* 1.3.2: only when the general path cannot take it either; it runs most of these, and the count made
+         * every player's log list ~26 "unsupported" compute shaders. run_compute_generic() counts its own skips. */
+        if (compute_abi(&stage) == COMPUTE_UNSUPPORTED && (!stage.resources || !replay->config.compute_generic)) {
             note_skipped_shader(NVN_SHADER_COMPUTE, stage.hash);
             ++skip_counts[SKIP_BIND];
         }
@@ -2249,10 +2251,11 @@ static NvnFrontReplyKind record_dispatch_strict(NvnReplay *replay, const uint64_
         }};
         ComputeDispatch *d = &operation.data.dispatch;
         for (unsigned i = 0; i < 8; ++i) {
-            d->textures[i] = r->textures[NVN_SHADER_COMPUTE][i];
             d->images[i] = r->compute_images[i];
             d->uniforms[i] = r->uniform[NVN_SHADER_COMPUTE][i];
         }
+        for (unsigned i = 0; i < TEXTURE_SLOTS; ++i)
+            d->textures[i] = r->textures[NVN_SHADER_COMPUTE][i];
         for (unsigned i = 0; i < COMPUTE_STORAGE_SLOTS; ++i)
             d->ssbo[i] = r->compute_storage[i];
         return append_metered(replay, r, &operation, 0, 16);
@@ -3332,6 +3335,7 @@ static NvnFrontReplyKind run_compute_generic(NvnReplay *replay, uint64_t device,
     const NvnReplayConfig *config = &replay->config;
     const char *hash = stage->hash ? stage->hash : "-";
 #define COMPUTE_SKIP(why) do { if (execute) { ++skip_counts[SKIP_RUN]; note_skip(why); \
+                                              note_skipped_shader(NVN_SHADER_COMPUTE, stage->hash); \
                                               TRACE("dispatch %s SKIP %s\n", hash, why); } \
                                return NVN_FRONT_HANDLED; } while (0)
     if (!config->compute_generic || !stage->resources)
@@ -3446,7 +3450,7 @@ static NvnFrontReplyKind run_compute_generic(NvnReplay *replay, uint64_t device,
         case 't':
         case 'b': {
             const unsigned slot = (offset - ssbo_end) / 8;
-            if (offset < ssbo_end || (offset - ssbo_end) % 8 || slot >= 8 ||
+            if (offset < ssbo_end || (offset - ssbo_end) % 8 || slot >= TEXTURE_SLOTS ||
                 c.texture_count == POKOPIA_COMPUTE_TEXTURES)
                 COMPUTE_SKIP("general compute: texture slot out of range");
             const uint64_t handle = record->textures[slot];

@@ -19,6 +19,7 @@ typedef uint32_t (*HznFspClone)(void *opaque, HznFsp *same_domain);
 typedef struct {
     uint32_t id, mode;
     FILE *stream;
+    char guest_path[0x301]; /* 1.3.2: for SetSize, which resizes through the path */
 } HznSaveFile;
 
 struct HznFsp {

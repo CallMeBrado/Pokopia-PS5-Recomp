@@ -134,6 +134,15 @@ static HznAppletReply new_object(HznApplet *applet, uint8_t *tls, size_t size,
 /* ------------------------------------------------- R85: library applets */
 
 enum { APPLET_SWKBD = 0x11, APPLET_ERROR = 0x0e, SWKBD_OUTPUT_BYTES = 0x7d8, SWKBD_CONFIG_BYTES = 0x3d4 };
+/* 1.3.2: applets that only show something (the eShop, web pages, the photo viewer) close at once, as if the
+ * player backed out at once, like the error applet: the eShop (0x14) stopped the game in five players' logs. */
+enum { APPLET_WEB = 0x13, APPLET_SHOP = 0x14, APPLET_PHOTO_VIEWER = 0x15, APPLET_OFFLINE_WEB = 0x17 };
+
+static bool applet_closes_at_once(uint32_t id)
+{
+    return id == APPLET_ERROR || id == APPLET_WEB || id == APPLET_SHOP || id == APPLET_PHOTO_VIEWER ||
+           id == APPLET_OFFLINE_WEB;
+}
 
 static uint32_t storage_new(HznApplet *applet, uint64_t size, bool backed)
 {
@@ -278,7 +287,7 @@ static HznAppletReply library_applet_command(HznApplet *applet, uint8_t *tls, si
             const uint32_t applet_id = hzn_cmif_read32(payload) & (command == 3 ? 0xffffu : 0xffffffffu);
             /* The keyboard runs; the error applet (the game's communication error, Link Play) closes at once:
              * the game goes on as after the player dismissed it. */
-            if (applet_id != APPLET_SWKBD && applet_id != APPLET_ERROR)
+            if (applet_id != APPLET_SWKBD && !applet_closes_at_once(applet_id))
                 return boundary(command, object->id, object->type);
             for (unsigned i = 0; i < applet->library.in_count; ++i)
                 storage_release(applet, applet->library.in[i]);
@@ -320,9 +329,10 @@ static HznAppletReply library_applet_command(HznApplet *applet, uint8_t *tls, si
         return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &done, sizeof done) ? 0 : INVALID_COMBINATION);
     }
     case 10: /* Start: the keyboard runs here, to completion */
-        if (applet->library.applet_id == APPLET_ERROR && !applet->library.completed) {
-            /* the error's own input (after the common arguments) for the log */
-            int at = snprintf(applet->error_note, sizeof applet->error_note, "error applet closed at once; input");
+        if (applet_closes_at_once(applet->library.applet_id) && !applet->library.completed) {
+            /* the applet's own input (after the common arguments) for the log */
+            int at = snprintf(applet->error_note, sizeof applet->error_note, "applet %#x closed at once; input",
+                              applet->library.applet_id);
             for (unsigned i = 0; i < applet->library.in_count && at < (int)sizeof applet->error_note - 4; ++i) {
                 const HznAppletStorage *in = storage_at(applet, applet->library.in[i]);
                 at += snprintf(applet->error_note + at, sizeof applet->error_note - (size_t)at, " [%u]", i);

@@ -414,6 +414,7 @@ static HznFspReply open_save_file(HznFsp *fsp, uint8_t *tls, size_t size,
     if (result)
         return reply_cmif(tls, size, true, result, NULL);
     file->mode = mode;
+    snprintf(file->guest_path, sizeof file->guest_path, "%s", path);
     HznFspReply reply = add_object(fsp, tls, size, &file->id);
     if (!file->id)
         close_save_file(file);
@@ -474,6 +475,46 @@ static HznFspReply write_save_file(const HznFsp *fsp, uint8_t *tls, size_t size,
     trace_save("write", NULL, offset, bytes, result);
     return reply_cmif(tls, size, true, result, NULL);
 }
+
+/* 1.3.2: DeleteFile (1), DeleteDirectory (3), DeleteDirectoryRecursively (4), GetTotalSpaceSize (12),
+ * CleanDirectoryRecursively (13) and GetFileTimeStampRaw (14): one path each. Some save command the game reaches
+ * after hours of play stopped six players' games; which one the logs did not keep. */
+static HznFspReply save_path_command(const HznFsp *fsp, uint8_t *tls, size_t size,
+                                     const HznCmifRequest *request, size_t in_size, uint32_t command)
+{
+    if (in_size != 16 || size < HZN_CMIF_DOMAIN_REPLY_BYTES || !is_save_path_request(fsp, tls, request))
+        return svc_result(INVALID_COMBINATION);
+    const char *path = read_save_path(fsp, request);
+    if (!path)
+        return svc_result(INVALID_ADDRESS);
+    const uint64_t hi = HZN_OFFLINE_UID_WORD0, lo = HZN_OFFLINE_UID_WORD1;
+    uint32_t result;
+    if (command == 1) {
+        result = hzn_save_delete_file(fsp->save_root, hi, lo, path);
+        trace_save("delete-file", path, 0, 0, result);
+    } else if (command == 3 || command == 4 || command == 13) {
+        const int how = command == 3 ? HZN_SAVE_DELETE_EMPTY :
+                        command == 4 ? HZN_SAVE_DELETE_RECURSIVE : HZN_SAVE_DELETE_CONTENTS;
+        result = hzn_save_delete_directory(fsp->save_root, hi, lo, path, how);
+        trace_save("delete-dir", path, command, 0, result);
+    } else if (command == 12) {
+        uint64_t bytes;
+        result = hzn_save_total_space(fsp->save_root, hi, lo, path, &bytes);
+        if (!result)
+            return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &bytes, sizeof bytes) ? 0 : INVALID_COMBINATION);
+    } else {
+        /* FileTimeStampRaw: created, modified, accessed, is-local-time flag, padding */
+        struct { uint64_t times[3]; uint8_t local, pad[7]; } stamp = {0};
+        result = hzn_save_timestamps(fsp->save_root, hi, lo, path, stamp.times);
+        trace_save("timestamp", path, 0, 0, result);
+        if (!result)
+            return svc_result(hzn_cmif_reply_data(tls, size, true, 0, &stamp, sizeof stamp) ? 0 : INVALID_COMBINATION);
+    }
+    return reply_cmif(tls, size, true, result, NULL);
+}
+
+/* 1.3.2: RenameFile (5) and RenameDirectory (6): two paths, which the usual parser rejects. */
+static bool save_rename(HznFsp *fsp, uint8_t *tls, size_t size, HznFspReply *out);
 
 static HznFspReply commit_save(const HznFsp *fsp, uint8_t *tls, size_t size,
                                const HznCmifRequest *request, size_t in_size)
@@ -576,8 +617,12 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
     }
 
     HznCmifRequest request;
-    if (!hzn_cmif_parse_with_nonsecure_output(tls, size, &request))
+    if (!hzn_cmif_parse_with_nonsecure_output(tls, size, &request)) {
+        HznFspReply renamed;
+        if (save_rename(fsp, tls, size, &renamed))
+            return renamed;
         return svc_result(INVALID_COMBINATION);
+    }
     if (request.type == 5 || request.type == 7)
         return control(fsp, tls, size, &request);
     const uint8_t *raw = request.raw;
@@ -671,6 +716,8 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
             return commit_save(fsp, tls, size, &request, in_size);
         if (command == 11)
             return get_save_free_space(fsp, tls, size, &request, in_size);
+        if (command == 1 || command == 3 || command == 4 || command == 12 || command == 13 || command == 14)
+            return save_path_command(fsp, tls, size, &request, in_size, command);
         return boundary(command, id, save_type);
     }
     if (file) {
@@ -686,6 +733,17 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
             if (request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
                 return svc_result(INVALID_COMBINATION);
             const uint32_t result = (file->mode & SAVE_OPEN_WRITE) ? hzn_save_flush(file->stream) : 0;
+            return reply_cmif(tls, size, true, result, NULL);
+        }
+        if (command == 3) { /* 1.3.2: SetSize */
+            if (in_size != 24 || request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
+                return svc_result(INVALID_COMBINATION);
+            if (!(file->mode & SAVE_OPEN_WRITE))
+                return reply_cmif(tls, size, true, FS_WRITE_NOT_PERMITTED, NULL);
+            const uint64_t bytes = hzn_cmif_read64(request.raw + 32);
+            const uint32_t result = hzn_save_set_size(fsp->save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1,
+                                                      file->guest_path, file->stream, bytes);
+            trace_save("set-size", file->guest_path, bytes, 0, result);
             return reply_cmif(tls, size, true, result, NULL);
         }
         if (command == 4) {
@@ -716,4 +774,40 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
                           ? 0 : INVALID_COMBINATION);
     }
     return boundary(command, id, storage_type);
+}
+
+static bool save_rename(HznFsp *fsp, uint8_t *tls, size_t size, HznFspReply *out)
+{
+    HznCmifRequest request;
+    HznGuestBuffer second;
+    if (!fsp->domain || !fsp->read_guest || !hzn_cmif_parse_with_two_pointers(tls, size, &request, &second) ||
+        (request.type != 4 && request.type != 6) || request.raw_size < 32)
+        return false;
+    const uint8_t *raw = request.raw;
+    const uint32_t id = hzn_cmif_read32(raw + 4);
+    const size_t in_size = hzn_cmif_read32(raw) >> 16;
+    if (raw[0] != 1 || id <= DOMAIN_ROOT || !FIND_OBJECT(fsp->save_objects, id) || in_size != 16 ||
+        hzn_cmif_read32(raw + 16) != HZN_SFCI)
+        return false;
+    const uint32_t command = hzn_cmif_read32(raw + 24);
+    if (command != 5 && command != 6)
+        return false;
+    if (request.input.size != SAVE_PATH_BYTES || second.size != SAVE_PATH_BYTES) {
+        *out = svc_result(INVALID_COMBINATION);
+        return true;
+    }
+    char from[SAVE_PATH_BYTES], to[SAVE_PATH_BYTES];
+    const char *a = fsp->read_guest(fsp->opaque, request.input.address, SAVE_PATH_BYTES);
+    const char *b = a ? (memcpy(from, a, SAVE_PATH_BYTES), fsp->read_guest(fsp->opaque, second.address, SAVE_PATH_BYTES))
+                      : NULL;
+    if (!a || !b || !memchr(from, '\0', SAVE_PATH_BYTES) || !memchr(b, '\0', SAVE_PATH_BYTES)) {
+        *out = svc_result(INVALID_ADDRESS);
+        return true;
+    }
+    memcpy(to, b, SAVE_PATH_BYTES);
+    const uint32_t result = hzn_save_rename(fsp->save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, from, to,
+                                            command == 6);
+    trace_save(command == 6 ? "rename-dir" : "rename-file", from, 0, 0, result);
+    *out = reply_cmif(tls, size, true, result, NULL);
+    return true;
 }

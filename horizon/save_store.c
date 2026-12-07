@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #else
 #include <dirent.h>
@@ -570,6 +571,200 @@ uint32_t hzn_save_write_file(const char *root, uint64_t uid_hi, uint64_t uid_lo,
             return FS_GENERIC_FAILURE;
     }
     return flush ? hzn_save_flush(stream) : 0;
+}
+
+enum { FS_DIRECTORY_NOT_EMPTY = 0x1002 };
+
+uint32_t hzn_save_delete_file(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path)
+{
+    char path[SAVE_ENTRY_PATH_MAX];
+    SaveNode type;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, guest_path, path, &type, false);
+    if (result)
+        return result;
+    if (type != NODE_FILE)
+        return FS_PATH_NOT_FOUND;
+#ifdef _WIN32
+    return DeleteFileA(path) ? 0 : FS_GENERIC_FAILURE;
+#else
+    if (unlink(path))
+        return errno == ENOENT ? FS_PATH_NOT_FOUND : FS_GENERIC_FAILURE;
+    return sync_parent(path) ? 0 : FS_GENERIC_FAILURE;
+#endif
+}
+
+/* Remove everything inside path (and path itself unless keep). */
+static bool remove_tree(char path[SAVE_ENTRY_PATH_MAX], bool keep)
+{
+    const size_t used = strlen(path);
+#ifdef _WIN32
+    char pattern[SAVE_ENTRY_PATH_MAX + 2];
+    snprintf(pattern, sizeof pattern, "%s/*", path);
+    WIN32_FIND_DATAA entry;
+    HANDLE find = FindFirstFileA(pattern, &entry);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const char *name = entry.cFileName;
+            if (!strcmp(name, ".") || !strcmp(name, ".."))
+                continue;
+            const size_t length = strlen(name);
+            if (used + 1 + length >= SAVE_ENTRY_PATH_MAX) {
+                FindClose(find);
+                return false;
+            }
+            path[used] = '/';
+            memcpy(path + used + 1, name, length + 1);
+            const bool ok = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? remove_tree(path, false)
+                                                                                : DeleteFileA(path) != 0;
+            path[used] = '\0';
+            if (!ok) {
+                FindClose(find);
+                return false;
+            }
+        } while (FindNextFileA(find, &entry));
+        FindClose(find);
+    }
+    return keep || RemoveDirectoryA(path);
+#else
+    DIR *dir = opendir(path);
+    if (!dir)
+        return false;
+    bool ok = true;
+    for (struct dirent *entry; ok && (entry = readdir(dir));) {
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, ".."))
+            continue;
+        const size_t length = strlen(name);
+        if (used + 1 + length >= SAVE_ENTRY_PATH_MAX) {
+            ok = false;
+            break;
+        }
+        path[used] = '/';
+        memcpy(path + used + 1, name, length + 1);
+        const SaveNode kind = node(path);
+        ok = kind == NODE_DIRECTORY ? remove_tree(path, false) : kind == NODE_FILE ? unlink(path) == 0 : false;
+        path[used] = '\0';
+    }
+    closedir(dir);
+    return ok && (keep || rmdir(path) == 0);
+#endif
+}
+
+uint32_t hzn_save_delete_directory(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                                   int how)
+{
+    char path[SAVE_ENTRY_PATH_MAX];
+    SaveNode type;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, guest_path, path, &type, false);
+    if (result)
+        return result;
+    if (type != NODE_DIRECTORY)
+        return FS_PATH_NOT_FOUND;
+    if (how == HZN_SAVE_DELETE_EMPTY) {
+#ifdef _WIN32
+        if (!RemoveDirectoryA(path))
+            return GetLastError() == ERROR_DIR_NOT_EMPTY ? FS_DIRECTORY_NOT_EMPTY : FS_GENERIC_FAILURE;
+        return 0;
+#else
+        if (rmdir(path))
+            return errno == ENOTEMPTY || errno == EEXIST ? FS_DIRECTORY_NOT_EMPTY : FS_GENERIC_FAILURE;
+        return sync_parent(path) ? 0 : FS_GENERIC_FAILURE;
+#endif
+    }
+    if (!remove_tree(path, how == HZN_SAVE_DELETE_CONTENTS))
+        return FS_GENERIC_FAILURE;
+#ifndef _WIN32
+    if (how == HZN_SAVE_DELETE_CONTENTS ? !sync_directory(path) : !sync_parent(path))
+        return FS_GENERIC_FAILURE;
+#endif
+    return 0;
+}
+
+uint32_t hzn_save_rename(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *from, const char *to,
+                         bool directory)
+{
+    char old_path[SAVE_ENTRY_PATH_MAX], new_path[SAVE_ENTRY_PATH_MAX];
+    SaveNode old_type, new_type;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, from, old_path, &old_type, false);
+    if (result)
+        return result;
+    if (old_type != (directory ? NODE_DIRECTORY : NODE_FILE))
+        return FS_PATH_NOT_FOUND;
+    result = resolve_entry(root, uid_hi, uid_lo, to, new_path, &new_type, true);
+    if (result)
+        return result;
+    if (new_type != NODE_MISSING)
+        return FS_PATH_ALREADY_EXISTS;
+#ifdef _WIN32
+    return MoveFileExA(old_path, new_path, MOVEFILE_WRITE_THROUGH) ? 0 : FS_GENERIC_FAILURE;
+#else
+    if (rename(old_path, new_path))
+        return FS_GENERIC_FAILURE;
+    return sync_parent(old_path) && sync_parent(new_path) ? 0 : FS_GENERIC_FAILURE;
+#endif
+}
+
+uint32_t hzn_save_set_size(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                           FILE *stream, uint64_t size)
+{
+    if (size > INT64_MAX)
+        return FS_OUT_OF_RANGE;
+    if (stream && fflush(stream))
+        return FS_GENERIC_FAILURE;
+    char path[SAVE_ENTRY_PATH_MAX];
+    SaveNode type;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, guest_path, path, &type, false);
+    if (result)
+        return result;
+    if (type != NODE_FILE)
+        return FS_PATH_NOT_FOUND;
+#ifdef _WIN32
+    /* The open stream holds the file exclusively here; fileno() works on Windows. */
+    if (!stream || _chsize_s(_fileno(stream), (long long)size))
+        return FS_GENERIC_FAILURE;
+    return 0;
+#else
+    if (truncate(path, (off_t)size))
+        return FS_GENERIC_FAILURE;
+    return 0;
+#endif
+}
+
+uint32_t hzn_save_total_space(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                              uint64_t *bytes)
+{
+    if (!bytes)
+        return FS_INVALID_ARGUMENT;
+    char path[SAVE_ENTRY_PATH_MAX];
+    SaveNode kind;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, guest_path, path, &kind, false);
+    if (result)
+        return result;
+    int64_t normal, journal;
+    result = hzn_save_account_size(root, uid_hi, uid_lo, &normal, &journal);
+    if (result)
+        return result;
+    *bytes = (uint64_t)normal;
+    return 0;
+}
+
+uint32_t hzn_save_timestamps(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *guest_path,
+                             uint64_t times[3])
+{
+    char path[SAVE_ENTRY_PATH_MAX];
+    SaveNode type;
+    uint32_t result = resolve_entry(root, uid_hi, uid_lo, guest_path, path, &type, false);
+    if (result)
+        return result;
+    if (type != NODE_FILE)
+        return FS_PATH_NOT_FOUND;
+    struct stat status;
+    if (stat(path, &status))
+        return FS_GENERIC_FAILURE;
+    times[0] = (uint64_t)status.st_ctime;
+    times[1] = (uint64_t)status.st_mtime;
+    times[2] = (uint64_t)status.st_atime;
+    return 0;
 }
 
 uint32_t hzn_save_commit(const char *root, uint64_t uid_hi, uint64_t uid_lo)
