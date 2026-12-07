@@ -416,6 +416,164 @@ static bool generic_queries_ready(PokopiaVkAdapter *adapter)
     return true;
 }
 
+/* 12-07: GPU time per pass, for finding what a GPU-bound scene spends its frame on. While the profiler's exact-pc
+ * sampling is on (debug flags bit 27), one frame a second gets a bottom-of-pipe timestamp at every batch start and
+ * end, render pass begin and compute dispatch, and around the present's FSR passes; the interval after each mark
+ * is charged to it. Eight frames are averaged into /data/pokopia/ps5-gpu-passes.txt. Replay worker only. */
+enum { GP_QUERIES = 2048, GP_KEYS = 256, GP_FRAMES = 8 };
+enum { GP_BATCH_START, GP_PASS, GP_COMPUTE, GP_BATCH_GAP, GP_FSR_EASU, GP_FSR_RCAS, GP_PRESENT_COPY, GP_FRAME_END };
+static const char *const gp_kind_names[] = {"batch start", "pass", "compute", "between batches (GPU idle)",
+                                            "FSR upscale (EASU)", "FSR sharpen (RCAS)", "present copy+overlay", "end"};
+typedef struct {
+    uint32_t kind, width, height, format, depth_format, reason, reason_format, draws;
+} GpMark;
+/* Why the pass before this one ended: 0 none open, 1 other attachments, 2 samples the open depth target,
+ * 3 samples an open color target, 4 samples a texture written since its last read, 5 unwritten texture. */
+static uint32_t gp_reason, gp_reason_format;
+static VkQueryPool gp_pool;
+static GpMark gp_marks[GP_QUERIES];
+static uint32_t gp_count;
+static int gp_state; /* 0 idle, 1 armed: the next batch starts a frame, 2 recording, 3 results pending */
+static uint64_t gp_last_ns;
+static struct {
+    GpMark key;
+    double ms;
+    uint64_t passes, draws;
+} gp_sum[GP_KEYS];
+static unsigned gp_frames;
+static double gp_frame_ms;
+
+static bool gp_ready(PokopiaVkAdapter *adapter)
+{
+    static bool tried;
+    if (gp_pool)
+        return true;
+    if (tried || !generic_queries_ready(adapter))
+        return false;
+    tried = true;
+    PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)adapter->get_device_proc(adapter->device, "vkCreateQueryPool");
+    const VkQueryPoolCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
+        .queryCount = GP_QUERIES,
+    };
+    return create && create(adapter->device, &info, NULL, &gp_pool) == VK_SUCCESS;
+}
+
+static void gp_mark(VkCommandBuffer command, uint32_t kind, uint32_t width, uint32_t height, uint32_t format,
+                    uint32_t depth_format)
+{
+    if (gp_state != 2 || !command || gp_count >= GP_QUERIES - 1)
+        return;
+    generic_write_timestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gp_pool, gp_count);
+    gp_marks[gp_count++] = (GpMark){kind, width, height, format, depth_format,
+                                    kind == GP_PASS ? gp_reason : 0, kind == GP_PASS ? gp_reason_format : 0, 0};
+}
+
+/* At a batch's first command: an armed profile starts its frame here. */
+static void gp_batch_start(VkCommandBuffer command)
+{
+    if (gp_state == 1) {
+        generic_reset_queries(command, gp_pool, 0, GP_QUERIES);
+        gp_count = 0;
+        gp_state = 2;
+    }
+    gp_mark(command, GP_BATCH_START, 0, 0, 0, 0);
+}
+
+static void gp_count_draw(void)
+{
+    if (gp_state == 2 && gp_count)
+        ++gp_marks[gp_count - 1].draws;
+}
+
+static void gp_report(void)
+{
+    FILE *file = fopen("/data/pokopia/ps5-gpu-passes.txt", "a");
+    if (file) {
+        fprintf(file, "--- %u frames, GPU frame %.2f ms (first mark to last), per frame:\n", gp_frames,
+                gp_frame_ms / gp_frames);
+        for (;;) {
+            int best = -1;
+            for (int i = 0; i < GP_KEYS; ++i)
+                if (gp_sum[i].passes && (best < 0 || gp_sum[i].ms > gp_sum[best].ms))
+                    best = i;
+            if (best < 0)
+                break;
+            const GpMark *k = &gp_sum[best].key;
+            fprintf(file, "%7.3f ms  %-26s %4ux%-4u fmt=%-3u depth=%-3u why=%u/%-3u passes=%5.1f draws=%6.1f\n",
+                    gp_sum[best].ms / gp_frames, gp_kind_names[k->kind], k->width, k->height, k->format,
+                    k->depth_format, k->reason, k->reason_format, (double)gp_sum[best].passes / gp_frames,
+                    (double)gp_sum[best].draws / gp_frames);
+            gp_sum[best].passes = 0;
+        }
+        fclose(file);
+    }
+    memset(gp_sum, 0, sizeof gp_sum);
+    gp_frames = 0;
+    gp_frame_ms = 0;
+}
+
+static void gp_collect(PokopiaVkAdapter *adapter)
+{
+    static uint64_t ticks[GP_QUERIES];
+    if (gp_count < 2) {
+        gp_state = 0;
+        return;
+    }
+    if (generic_query_results(adapter->device, gp_pool, 0, gp_count, sizeof ticks, ticks, sizeof ticks[0],
+                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return; /* not yet: try at the next present */
+    const double period = adapter->properties.limits.timestampPeriod * 1e-6;
+    for (uint32_t i = 0; i + 1 < gp_count; ++i) {
+        const double ms = ticks[i + 1] > ticks[i] ? (double)(ticks[i + 1] - ticks[i]) * period : 0.0;
+        GpMark key = gp_marks[i];
+        const uint32_t draws = key.draws;
+        key.draws = 0;
+        unsigned h = (key.kind * 31u + key.width * 7u + key.height * 13u + key.format * 17u + key.depth_format +
+                      key.reason * 101u + key.reason_format * 3u) % GP_KEYS;
+        for (unsigned probe = 0; probe < GP_KEYS; ++probe, h = (h + 1) % GP_KEYS) {
+            if (!gp_sum[h].passes || !memcmp(&gp_sum[h].key, &key, sizeof key)) {
+                gp_sum[h].key = key;
+                gp_sum[h].ms += ms;
+                ++gp_sum[h].passes;
+                gp_sum[h].draws += draws;
+                break;
+            }
+        }
+    }
+    gp_frame_ms += (double)(ticks[gp_count - 1] - ticks[0]) * period;
+    gp_state = 0;
+    if (++gp_frames >= GP_FRAMES)
+        gp_report();
+}
+
+/* live_present.c: stage 0 before the FSR passes (or the plain copy), 1 after EASU, 2 after RCAS, 3 at the end. */
+void pokopia_gpu_passes_present(VkCommandBuffer command, int stage)
+{
+    PokopiaVkAdapter *adapter = generic_query_adapter;
+    if (!adapter)
+        return;
+    if (stage == 0) {
+        if (gp_state == 3)
+            gp_collect(adapter);
+        if (gp_state == 2)
+            gp_mark(command, GP_FSR_EASU, 0, 0, 0, 0);
+    } else if (stage == 1) {
+        gp_mark(command, GP_FSR_RCAS, 0, 0, 0, 0);
+    } else if (stage == 2) {
+        gp_mark(command, GP_PRESENT_COPY, 0, 0, 0, 0);
+    } else if (gp_state == 2) {
+        gp_mark(command, GP_FRAME_END, 0, 0, 0, 0);
+        gp_state = 3;
+    } else if (gp_state == 0 && (pokopia_debug_flags & (1u << 27)) && gp_ready(adapter)) {
+        const uint64_t now = draw_now_ns();
+        if (now - gp_last_ns >= UINT64_C(1000000000)) {
+            gp_last_ns = now;
+            gp_state = 1; /* the next frame's first batch starts the profile */
+        }
+    }
+}
+
 static void generic_slot_timing(GenericSlot *slot)
 {
     if (!slot->timed)
@@ -462,6 +620,11 @@ static struct {
     } bound;
 } generic_batch;
 uint64_t pokopia_generic_binds_skipped;
+
+/* 12-07: bumped by every batch operation other than a draw (copies, clears, uploads, compute, borrowed
+ * command buffers) and by every submit; a feedback copy is reused only within one epoch. */
+static uint64_t generic_ops_epoch = 1;
+uint64_t pokopia_feedback_copies, pokopia_feedback_reused;
 
 static void generic_end_rendering(void)
 {
@@ -543,6 +706,7 @@ static VkResult generic_batch_submit(bool wait)
     GenericSlot *slot = &generic_slots[generic_slot];
     if (generic_batch.command || generic_batch.count) {
         bool submitted = false;
+        ++generic_ops_epoch;
         if (generic_batch.command) {
             generic_end_rendering();
             if (pokopia_vk_before_batch_end_hook)
@@ -550,6 +714,7 @@ static VkResult generic_batch_submit(bool wait)
             if (slot->timed)
                 generic_write_timestamp(generic_batch.command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, generic_queries,
                                         2 * (uint32_t)(slot - generic_slots) + 1);
+            gp_mark(generic_batch.command, GP_BATCH_GAP, 0, 0, 0, 0);
             result = fn->EndCommandBuffer(generic_batch.command);
             if (result == VK_SUCCESS && !generic_sync_procs(adapter))
                 result = VK_ERROR_INITIALIZATION_FAILED;
@@ -618,6 +783,7 @@ static VkCommandBuffer generic_batch_command_hook(void)
         generic_batch_open(generic_batch.adapter, &generic_batch.fn) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     generic_end_rendering();
+    ++generic_ops_epoch;
     generic_batch.bound.valid = false; /* R90: other code may bind state */
     return generic_batch.command;
 }
@@ -678,6 +844,8 @@ static VkResult generic_batch_open(PokopiaVkAdapter *adapter, const DrawFunction
         generic_reset_queries(generic_batch.command, generic_queries, first, 2);
         generic_write_timestamp(generic_batch.command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, generic_queries, first);
         slot->timed = true;
+        if (gp_state)
+            gp_batch_start(generic_batch.command);
     }
     return result;
 }
@@ -815,6 +983,7 @@ static struct {
 static unsigned guest_window_count;
 static bool guest_import_tried;
 FILE *pokopia_generic_log;
+static uint64_t texel_view_align = 256, texel_view_max; /* set at the guest heap import */
 
 static void generic_guest_import(const PokopiaVkAdapter *adapter, const DrawFunctions *fn)
 {
@@ -842,7 +1011,8 @@ static void generic_guest_import(const PokopiaVkAdapter *adapter, const DrawFunc
         const VkBufferCreateInfo info = {
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &external, .size = bytes,
             .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         };
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -887,6 +1057,9 @@ static void generic_guest_import(const PokopiaVkAdapter *adapter, const DrawFunc
             return;
         }
         const bool coherent = (adapter->memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        texel_view_align = adapter->properties.limits.minTexelBufferOffsetAlignment
+                               ? adapter->properties.limits.minTexelBufferOffsetAlignment : 256;
+        texel_view_max = adapter->properties.limits.maxTexelBufferElements; /* elements >= 1 byte: a safe byte bound */
         guest_windows[guest_window_count++] = (__typeof__(guest_windows[0])){buffer, memory, at, bytes, coherent};
     }
 }
@@ -906,6 +1079,62 @@ static bool generic_guest_bind(const void *data, size_t bytes, size_t align, boo
     *offset = address - guest_windows[index].base;
     pokopia_generic_direct_bytes += bytes;
     return true;
+}
+
+/* Texel buffers read in place: a view over the imported guest heap, cached by (address, size, format), instead of
+ * copying the guest bytes into the texel object's own buffer once per submit (the copy was ~11% of the replay
+ * worker's time in a busy outdoor scene, 12-07). Views are never destroyed: the windows live as long as the device. */
+enum { TEXEL_VIEW_SLOTS = 8192 };
+static struct {
+    uint64_t address;
+    uint32_t bytes;
+    VkFormat format;
+    VkBufferView view;
+} texel_views[TEXEL_VIEW_SLOTS];
+static unsigned texel_view_count;
+
+bool pokopia_live_generic_texel_direct(const void *data, size_t bytes)
+{
+    const uint64_t address = (uint64_t)(uintptr_t)data;
+    if (!guest_window_count || !bytes || !texel_view_max || bytes > texel_view_max ||
+        address < pokopia_guest_import_base || address % texel_view_align || texel_view_count >= TEXEL_VIEW_SLOTS / 2)
+        return false;
+    const uint64_t index = (address - pokopia_guest_import_base) / GUEST_WINDOW_STEP;
+    return index < guest_window_count && guest_windows[index].host_coherent &&
+           address + bytes <= guest_windows[index].base + guest_windows[index].size;
+}
+
+/* The view for a texel binding: in place when the replay chose it (texel_data), else the texel object's own. */
+static const VkBufferView *generic_texel_view(const PokopiaGenericTexture *t)
+{
+    if (!t->texel_data)
+        return &t->texel->view;
+    const uint64_t address = (uint64_t)(uintptr_t)t->texel_data;
+    const uint32_t bytes = (uint32_t)t->texel->bytes;
+    const VkFormat format = t->texel->format;
+    uint64_t hash = (address ^ ((uint64_t)bytes << 40) ^ ((uint64_t)format << 52)) * UINT64_C(0x9e3779b97f4a7c15);
+    for (unsigned probe = 0; probe < TEXEL_VIEW_SLOTS; ++probe) {
+        __typeof__(texel_views[0]) *slot = &texel_views[(hash >> 51) + probe & (TEXEL_VIEW_SLOTS - 1)];
+        if (slot->view && slot->address == address && slot->bytes == bytes && slot->format == format)
+            return &slot->view;
+        if (slot->view)
+            continue;
+        const uint64_t index = (address - pokopia_guest_import_base) / GUEST_WINDOW_STEP;
+        const VkBufferViewCreateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = guest_windows[index].buffer,
+            .format = format, .offset = address - guest_windows[index].base, .range = bytes,
+        };
+        if (generic_functions.CreateBufferView(generic_functions_device, &info, NULL, &slot->view) != VK_SUCCESS) {
+            slot->view = VK_NULL_HANDLE;
+            return NULL;
+        }
+        slot->address = address;
+        slot->bytes = bytes;
+        slot->format = format;
+        ++texel_view_count;
+        return &slot->view;
+    }
+    return NULL;
 }
 
 /* R80: the stream will be bound in place (no copy), so the replay need not
@@ -930,7 +1159,10 @@ static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFuncti
     if (!uniform_align)
         return VK_ERROR_INITIALIZATION_FAILED;
     size_t bytes = 0;
-    const bool direct_uniforms = (pokopia_debug_flags & (1u << 27)) != 0;
+    /* Uniform blocks read in place from the imported guest heap (as the GPU reads them on the Switch), so the
+     * replay need not snapshot them; also what lets replay run ahead of submit. Debug flags bit 17: copy, as
+     * before 1.3.1 (bit 27 was the opt-in then). Inline updates (recorded copies) are not in the heap: copied. */
+    const bool direct_uniforms = !(pokopia_debug_flags & (1u << 17));
     for (uint32_t i = 0; i < draw->uniform_count; ++i) {
         const PokopiaLiveDrawSpan *data = &draw->uniforms[i].data;
         const uint32_t count = (uint32_t)(data->bytes < uniform_limit ? data->bytes : uniform_limit);
@@ -1112,7 +1344,8 @@ static bool generic_texture_set_matches(const PokopiaGenericDraw *draw, const Ge
         const PokopiaGenericTexture *texture = &draw->textures[i];
         const GenericTextureBinding *binding = &generic_texture_set.bindings[i];
         if (texture->texel) {
-            if (binding->texel != texture->texel->view)
+            const VkBufferView *view = generic_texel_view(texture);
+            if (!view || binding->texel != *view)
                 return false;
         } else if (binding->image != work->texture_views[i] || binding->shadow != texture->shadow ||
                    memcmp(&binding->sampler, &texture->sampler, sizeof binding->sampler)) {
@@ -1132,7 +1365,8 @@ static void generic_remember_texture_set(const PokopiaGenericDraw *draw, const G
         const PokopiaGenericTexture *texture = &draw->textures[i];
         GenericTextureBinding *binding = &generic_texture_set.bindings[i];
         if (texture->texel) {
-            binding->texel = texture->texel->view;
+            const VkBufferView *view = generic_texel_view(texture);
+            binding->texel = view ? *view : VK_NULL_HANDLE;
         } else {
             binding->image = work->texture_views[i];
             binding->sampler = texture->sampler;
@@ -1273,7 +1507,7 @@ static VkResult generic_descriptors(VkDevice device, const DrawFunctions *fn, co
             writes[count++] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = work->sets[1],
                 .dstBinding = t->binding, .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, .pTexelBufferView = &t->texel->view,
+                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, .pTexelBufferView = generic_texel_view(t),
             };
             continue;
         }
@@ -1532,6 +1766,36 @@ static VkResult generic_record(const DrawFunctions *fn, const PokopiaGenericDraw
         ++pokopia_generic_merged;
         goto draw_only;
     }
+    if (gp_state == 2) {
+        gp_reason = generic_batch.rendering ? 1 : 0;
+        gp_reason_format = 0;
+        const bool same_targets = generic_batch.rendering && generic_batch.rendering_colors == target_count &&
+            !memcmp(generic_batch.rendering_views, target_views, sizeof target_views) &&
+            generic_batch.rendering_depth == depth_view;
+        for (uint32_t i = 0; same_targets && i < draw->texture_count; ++i) {
+            const PokopiaVkTexture *texture = draw->textures[i].texture;
+            if (draw->textures[i].texel)
+                continue;
+            const bool needs = texture->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+                generic_barrier_needed(texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                       VK_ACCESS_SHADER_READ_BIT);
+            if (!needs)
+                continue;
+            gp_reason_format = (uint32_t)texture->format;
+            if (texture->layout == VK_IMAGE_LAYOUT_UNDEFINED)
+                gp_reason = 5;
+            else if (draw->depth_target && texture->backing.image == draw->depth_target->backing.image)
+                gp_reason = 2;
+            else {
+                gp_reason = 4;
+                for (uint32_t t = 0; t < target_count; ++t)
+                    if (targets[t] && targets[t]->backing.image == texture->backing.image)
+                        gp_reason = 3;
+            }
+            break;
+        }
+    }
     generic_end_rendering();
     for (uint32_t i = 0; i < draw->texture_count; ++i) {
         const PokopiaVkTexture *texture = draw->textures[i].texture;
@@ -1614,6 +1878,10 @@ static VkResult generic_record(const DrawFunctions *fn, const PokopiaGenericDraw
         .colorAttachmentCount = color_count, .pColorAttachments = color_count ? color : NULL,
         .pDepthAttachment = draw->depth_target ? &depth : NULL, .pStencilAttachment = has_stencil ? &depth : NULL,
     };
+    if (gp_state == 2)
+        gp_mark(command, GP_PASS, draw->extent.width, draw->extent.height,
+                color_count && colors[0] ? (uint32_t)colors[0]->format : 0,
+                draw->depth_target ? (uint32_t)draw->depth_target->format : 0);
     fn->CmdBeginRendering(command, &rendering);
     generic_batch.rendering = true;
     generic_batch.rendering_colors = target_count;
@@ -1622,6 +1890,7 @@ static VkResult generic_record(const DrawFunctions *fn, const PokopiaGenericDraw
     generic_batch.rendering_stencil = stencil;
     generic_batch.rendering_extent = draw->extent;
 draw_only:;
+    gp_count_draw();
     /* R90: bind only what differs from the previous draw in this buffer. */
     __typeof__(generic_batch.bound) *bound = &generic_batch.bound;
     if (command != generic_batch.command || (pokopia_debug_flags & 1))
@@ -1692,7 +1961,8 @@ VkResult pokopia_live_draw_generic(PokopiaVkAdapter *adapter, const PokopiaGener
     for (uint32_t i = 0; i < draw->texture_count; ++i) {
         const PokopiaGenericTexture *t = &draw->textures[i];
         if (t->texel) {
-            if (!t->texel->view)
+            const VkBufferView *view = generic_texel_view(t);
+            if (!view || !*view)
                 GENERIC_REJECT("texture %u texel buffer has no view", i);
             continue;
         }
@@ -1746,11 +2016,28 @@ VkResult pokopia_live_draw_generic(PokopiaVkAdapter *adapter, const PokopiaGener
             patching = true;
         }
         PokopiaVkTexture *copy = NULL;
-        const VkResult opened = generic_batch_open(adapter, &fn);
-        generic_end_rendering();
-        const VkResult copied = opened != VK_SUCCESS ? opened :
-            pokopia_vk_texture_snapshot_into(adapter, texture, &draw->textures[i].guest_info->create_info.config,
-                                             &copy, &generic_batch.command);
+        /* 12-07: the copy taken for an earlier draw still matches when no draw has written the texture since
+         * and nothing else ran in the batch (soft particles read the depth they test against, one copy and one
+         * render pass each: ~9 ms of a 23 ms GPU frame in a grassy area). Debug flags bit 12: always copy. */
+        const bool reuse = texture->feedback_copy && texture->copy_epoch == generic_ops_epoch &&
+            texture->copy_writes == texture->draw_writes && generic_batch.command &&
+            !(pokopia_debug_flags & (1u << 12));
+        VkResult copied;
+        if (reuse) {
+            copy = texture->feedback_copy;
+            copied = VK_SUCCESS;
+            ++pokopia_feedback_reused;
+        } else {
+            const VkResult opened = generic_batch_open(adapter, &fn);
+            generic_end_rendering();
+            copied = opened != VK_SUCCESS ? opened :
+                pokopia_vk_texture_snapshot_into(adapter, texture, &draw->textures[i].guest_info->create_info.config,
+                                                 &copy, &generic_batch.command);
+            ++generic_ops_epoch; /* the copy is itself a batch operation; then note the state it copied */
+            texture->copy_epoch = generic_ops_epoch;
+            texture->copy_writes = texture->draw_writes;
+            ++pokopia_feedback_copies;
+        }
         if (copied != VK_SUCCESS) {
             snprintf(pokopia_generic_reject, sizeof pokopia_generic_reject,
                      "texture %u feedback copy failed result=%d (%ux%u fmt=%d)", i, (int)copied,
@@ -1763,6 +2050,12 @@ VkResult pokopia_live_draw_generic(PokopiaVkAdapter *adapter, const PokopiaGener
     }
     if (patching)
         draw = &patched;
+    /* 12-07: this draw may write its attachments (after any copy above was taken). */
+    if (draw->depth_target && (draw->depth_write || draw->stencil_test))
+        ++draw->depth_target->draw_writes;
+    for (uint32_t j = 0; j < color_count; ++j)
+        if (colors[j])
+            ++colors[j]->draw_writes;
     uint64_t phase_start = timed ? draw_now_ns() : 0;
 #define GENERIC_PHASE(i) do { if (timed) { const uint64_t now_ = draw_now_ns(); \
     pokopia_generic_phase_ns[i] += (now_ - phase_start) * timing_weight; phase_start = now_; } } while (0)
@@ -1873,6 +2166,7 @@ VkResult pokopia_live_generic_clear_color(PokopiaVkAdapter *adapter, PokopiaVkTe
     if (result != VK_SUCCESS)
         return result;
     generic_end_rendering();
+    ++generic_ops_epoch;
     const VkCommandBuffer command = generic_batch.command;
     const VkImageMemoryBarrier target = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1912,6 +2206,7 @@ VkResult pokopia_live_generic_clear_depth(PokopiaVkAdapter *adapter, PokopiaVkTe
     if (result != VK_SUCCESS)
         return result;
     generic_end_rendering();
+    ++generic_ops_epoch;
     const VkCommandBuffer command = generic_batch.command;
     const VkImageSubresourceRange range = {texture->aspects, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     const VkImageMemoryBarrier target = {
@@ -2316,6 +2611,7 @@ VkResult pokopia_live_compute_generic(PokopiaVkAdapter *adapter, const PokopiaGe
     if (result == VK_SUCCESS && slot_resources && compute_hit >= 0 && generic_slot == compute_slot &&
         generic_batch_open(adapter, &fn) == VK_SUCCESS && generic_slot == compute_slot) {
         generic_end_rendering();
+        ++generic_ops_epoch;
         command = generic_batch.command;
         in_batch = true;
         ++generic_slots[compute_slot].compute_count;
@@ -2361,6 +2657,8 @@ VkResult pokopia_live_compute_generic(PokopiaVkAdapter *adapter, const PokopiaGe
         fn.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, compute_stage, 0, 1, &host, 0, NULL, 0, NULL);
         fn.CmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         fn.CmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 4, sets, 0, NULL);
+        if (gp_state == 2 && command == generic_batch.command)
+            gp_mark(command, GP_COMPUTE, c->groups[0], c->groups[1], c->groups[2], 0);
         CmdDispatch(command, c->groups[0], c->groups[1], c->groups[2]);
         const VkMemoryBarrier back = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,

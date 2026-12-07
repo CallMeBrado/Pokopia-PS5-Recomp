@@ -265,23 +265,26 @@ class Build:
     def build_game(self):
         flags = ["-std=c++20", "-march=znver2", "-mcx16", "-O2", "-fPIC", "-fno-exceptions", "-fno-rtti",
                  "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-I", str(self.cfg["recomp_include"])]
+        # Every unit builds against the prepared copy of the recomp headers (the FRSQRTE table, 12-07); the
+        # packed-float helpers stay limited to PACKED_UNITS. The copy's folder name hashes its contents and the
+        # flags, so a change rebuilds everything into a new object folder.
+        result = self.run([sys.executable, str(HERE / "prepare-packed-floats.py"),
+                           str(self.cfg["recomp_include"] / "nxrecomp"),
+                           str(self.work / "packed-float32")] + flags, "packed floats")
+        packed = Path(result.stdout.strip().splitlines()[-1])
         for name, lift in self.cfg["lift"].items():
             if not lift.is_dir():
                 raise Fail(f"missing lifted module {name}: {lift}")
             if name == "main":
                 self.run([sys.executable, str(HERE / "patch-lift.py"), str(lift),
-                          str(self.work / "obj/game-main/c_112.o")], "patch-lift")
-                result = self.run([sys.executable, str(HERE / "prepare-packed-floats.py"),
-                                   str(self.cfg["recomp_include"] / "nxrecomp"),
-                                   str(self.work / "packed-float32")] + flags, "packed floats")
-                packed = Path(result.stdout.strip().splitlines()[-1])
-            obj = self.work / f"obj/game-{name}"
+                          str(packed / "obj-main/c_112.o")], "patch-lift")
+            obj = packed / f"obj-{name}"
             units = []
             for source in sorted(lift.glob("*.cpp")):
-                extra = []
+                extra = ["-I", str(packed / "include")]
                 obj_dir = obj
                 if name == "main" and source.stem in PACKED_UNITS:
-                    extra = ["-DPOKOPIA_PACKED_FLOAT32", "-I", str(packed / "include")]
+                    extra = ["-DPOKOPIA_PACKED_FLOAT32"] + extra
                     obj_dir = packed / "obj"
                 units.append((source, obj_dir / (source.stem + ".o"), extra + flags))
             self.compile_all(units, f"game {name}")

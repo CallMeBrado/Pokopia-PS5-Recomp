@@ -290,3 +290,58 @@ guilty because a dump of the HDR target after them already held the NaN.
   the level and keep objects apart).
 - Debug mailbox additions: `framecap` (30/60/0), `tickscale` (percent), `tickcallers` (1 counts
   system-tick reads by caller, 2 logs them), `memfind`/`memread` (guest memory search and dump).
+
+## R97: where a busy frame goes, and the overlap plan (2026-12-07)
+
+Measured on a launch-class PS5 in the busy village area at 1080p, standing still (~50 fps, ~20 ms a frame), with
+the frame trace (debug flags bit 28), wait sites (bit 6) and the sampling profiler switched on mid-session.
+
+**The frame is two steps in series:**
+
+1. The game's render thread (t24) records the frame: ~11.4 ms. It hands everything over only at the end
+   (`nvnQueueSubmitCommands`).
+2. Our replay worker (t0/t999) turns the frame's big list into Vulkan: ~8.4 ms for ~2,700 draws (~3.1 µs each).
+   The GPU runs alongside as batches go out; its tail after the worker is ~0.8 ms.
+3. The main thread (t1) polls the frame's fence (~11 polls a frame, 1 ms sleeps between) and lets the render thread
+   start the next frame a median 0.78 ms after the worker finishes that job (138 of 138 traced frames).
+
+So the frame is record + replay (~20 ms). Overlapping them would make it the longer of the two (~12 ms).
+
+**Measured and not enough on their own** (live A/B, same spot):
+
+| Change | Result |
+|---|---|
+| Interned dispatch (bit 29) | 49.6 → 49.8, 50.5 → 50.5 |
+| In-place uniforms (bit 27 then) | 50.2 → 50.8, 50.3 → 50.1 |
+| In-place uniforms + texel buffers (1.3.1 default; bits 17/23 copy) | 51.8 → 52.3, 51.4 → 51.8 |
+| Graphics mode: tell the game it is handheld | ~55 both ways (GPU lighter, same draws) |
+
+**Worker profile** (top level, busy spot): `run_draw_generic` 12.7% self; texel buffer copies 10.7% (now in place);
+the driver's clock reads 7.5% (`os_time_get_nano`: `clock_gettime` costs 878 ns on this PS5, rdtsc 11 ns); uniform
+copies 5.6% (now in place); pipeline lookup 5.3%; `sync_linear` 3.8%.
+
+**Render thread** (our NVN layer's share): strcmp name chains in `nvn_replay_dispatch_keyed` 14.6%, calls into
+system libraries from `call_indirect` 15.5%, emulated TLS (`__emutls_get_address`) 11.5%. Real, but small next to
+the serial replay.
+
+### Early replay (the overlap)
+
+There is no mid-recording point today: a list is one Begin/EndRecording pair and its operation stream grows with
+`realloc`. The plan:
+
+1. **Publish a prefix** every N draws (say 256) and at EndRecording: a chunked operation stream (fixed blocks, no
+   realloc) with `(count, used)` published with release semantics, only after the operation's charge succeeded
+   (`append_metered` can roll the last one back).
+2. **Speculative replay** on the worker, under `gfx_lock`, only while its queue is empty (the common case while
+   the render thread records): replay the published prefix into a separate `VkCommandBuffer` and arena slice, with
+   `bound.valid=false` and rendering ended at each segment's end. Stop at anything with side effects or order
+   dependence: `OP_COPY*`, `OP_TIMESTAMP`, `OP_SYNC`, compute with copy-back storage, draws that need
+   `prepare_sample` uploads or a `sync_linear` compare.
+3. **At submit**, keep it only if: the list's first submit since seal, the list is next in the job, and a global
+   "Vulkan state generation" (bumped by every executed job, present, copy and texture upload) is unchanged. Then
+   insert the prebuilt command buffers in order and replay the rest normally. Otherwise discard it (reset the
+   command buffer, free the arena slice) and replay as today. Submit validation should skip the validated prefix.
+4. Lists submitted twice replay normally; lists never submitted free their speculative work at eviction.
+
+Prerequisite done in 1.3.1: texel buffers and uniforms are read in place at GPU time, so a draw replayed before
+submit cannot capture stale data the game writes after recording it.

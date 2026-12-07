@@ -85,6 +85,9 @@ typedef struct {
     /* R73: a texTextureBuffer binding is a uniform texel buffer; texture is
      * the NVN buffer texture and the image fields are unused. */
     PokopiaVkTexel *texel;
+    /* Where the texel buffer's data lies in the imported guest heap when it is read in place there (a cached view
+     * over the guest memory, as vertex data since R78); NULL: the texel object's own copy (texel->view). */
+    const void *texel_data;
 } PokopiaGenericTexture;
 
 typedef struct {

@@ -933,6 +933,9 @@ static bool banner_build(PokopiaLivePresent *live)
     return true;
 }
 
+/* live_draw_generic.inc: GPU pass profile marks (debug flags bit 27). */
+void pokopia_gpu_passes_present(VkCommandBuffer command, int stage);
+
 static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const PokopiaLiveFrame *frame,
                        VkRect2D crop, VkImage target)
 {
@@ -979,6 +982,7 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
                             &live->fsr_sets[slot][0], 0, NULL);
     vkCmdPushConstants(command, live->fsr_layouts[0], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof easu, easu);
     vkCmdDispatch(command, groups_x, groups_y, 1);
+    pokopia_gpu_passes_present(command, 1);
     barrier(command, live->fsr_images[0], general, read, compute, VK_ACCESS_SHADER_WRITE_BIT, compute,
             VK_ACCESS_SHADER_READ_BIT);
     barrier(command, frame->image, read, frame->layout, compute, VK_ACCESS_SHADER_READ_BIT, frame->stages,
@@ -988,6 +992,7 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
                             &live->fsr_sets[slot][1], 0, NULL);
     vkCmdPushConstants(command, live->fsr_layouts[1], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rcas, rcas);
     vkCmdDispatch(command, groups_x, groups_y, 1);
+    pokopia_gpu_passes_present(command, 2);
     /* R96: the title banner, over the sharpened image. */
     if (live->banner_alpha > 0.0f && !live->banner_tried)
         banner_build(live);
@@ -1087,6 +1092,7 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         return result;
     const VkCommandBuffer command = live->active_command;
+    pokopia_gpu_passes_present(command, 0);
 
     const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
     const VkImageLayout source = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -1148,6 +1154,7 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
         barrier(command, target.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
     }
+    pokopia_gpu_passes_present(command, 3);
     result = vkEndCommandBuffer(command);
     if (result == VK_SUCCESS)
         result = pokopia_present_frame(present, command, timeout_ns);

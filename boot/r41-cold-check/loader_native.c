@@ -255,6 +255,10 @@ static void apply_port_settings(const PokopiaSettings *values)
         atomic_fetch_add_explicit(&pokopia_glyph_generation, 1, memory_order_relaxed);
 }
 
+#if defined(__PROSPERO__)
+static void delay_read(const char *directory); /* the causal delay test, below */
+#endif
+
 static void port_settings_once(void)
 {
     if (atomic_flag_test_and_set_explicit(&port_settings_loaded, memory_order_acq_rel))
@@ -441,6 +445,9 @@ static void update_guest_pad(void)
                     }
                     fclose(exposure_file);
                 }
+#if defined(__PROSPERO__)
+                delay_read(live_capture.mailbox.directory);
+#endif
                 /* R90: debug/flags holds A/B switches (see vk_flush.h). */
                 snprintf(trace_request, sizeof trace_request, "%s/flags", live_capture.mailbox.directory);
                 FILE *flags_file = fopen(trace_request, "r");
@@ -1161,6 +1168,17 @@ static void prof_report(unsigned ticks, unsigned samples)
                         slot->import[4] ? "S" : "", slot->tid, slot->fn,
                         slot->count);
         }
+        for (unsigned i = 0; i < PROF_SLOTS; ++i) {
+            const ProfSlot *slot = &prof_slots[i];
+            if (slot->count && slot->import && !strcmp(slot->import, "gpc"))
+                fprintf(log, "P t%" PRIu64 " %#" PRIx64 " %u\n", slot->tid, slot->fn, slot->count);
+        }
+        /* Guest code samples per function (G tid fn count), for per-thread game-code profiles. */
+        for (unsigned i = 0; i < PROF_SLOTS; ++i) {
+            const ProfSlot *slot = &prof_slots[i];
+            if (slot->count && slot->fn && (!slot->import || !strcmp(slot->import, "-")))
+                fprintf(log, "G t%" PRIu64 " %#" PRIx64 " %u\n", slot->tid, slot->fn, slot->count);
+        }
         for (int rank = 0; rank < PROF_TOP * 2; ++rank) {
             ProfSlot *best = NULL;
             for (unsigned i = 0; i < PROF_SLOTS; ++i)
@@ -1487,6 +1505,14 @@ static void *prof_main(void *unused)
                 }
             }
             const int in_svc = atomic_load_explicit(&thread->in_svc, memory_order_relaxed);
+            /* 12-07: debug flags bit 27 samples the exact host pc of threads running game code too ("P" lines),
+             * since ctx->fn only names the last game function entered, not the code running. Mid-game only. */
+            if (!in_svc && (pokopia_debug_flags & (1u << 27)) && prof_request_pc(thread)) {
+                prof_record(atomic_load_explicit(&thread->id, memory_order_relaxed),
+                            atomic_load_explicit(&thread->host_pc, memory_order_relaxed), "gpc");
+                ++samples;
+                continue;
+            }
             if (in_svc) {
                 /* R68: where blocked threads wait: SVC number and the guest return address. */
                 static const char *const svc_labels[] = {
@@ -1658,6 +1684,10 @@ static void report_stat_names(FILE *log, uint64_t window_ns)
             pokopia_generic_submits = pokopia_generic_submit_ns = 0;
             extern uint64_t pokopia_generic_binds_skipped;
             fprintf(log, "Pipeline binds skipped=%" PRIu64 "\n", pokopia_generic_binds_skipped);
+            extern uint64_t pokopia_feedback_copies, pokopia_feedback_reused;
+            fprintf(log, "Feedback copies=%" PRIu64 " reused=%" PRIu64 "\n", pokopia_feedback_copies,
+                    pokopia_feedback_reused);
+            pokopia_feedback_copies = pokopia_feedback_reused = 0;
             pokopia_generic_binds_skipped = 0;
             extern uint64_t pokopia_inline_uploads, pokopia_inline_bytes;
             fprintf(log, "Texture prepare skipped (prepared this submit)=%" PRIu64 " | inline uploads=%" PRIu64
@@ -2865,6 +2895,9 @@ typedef struct {
     bool pending;
     /* R77: replay worker item after which the fence has been submitted. */
     uint64_t signal_seq;
+    /* The present queued before this fence (the previous frame's end): a poll counts this sync as signalled once
+     * the worker is past it, so the game may run one frame ahead of the replay (debug flags bit 31). */
+    uint64_t ahead_seq;
     /* R78: the fence is submitted right after the open draw batch. */
     bool deferred;
     /* R78: each signal takes the next fence of a ring, so re-signalling does
@@ -3115,11 +3148,54 @@ static void register_cold_texture(const NvnFrontTextureCreateInfo *texture)
 }
 
 #ifndef _WIN32
+/* Guest wake latency: from a condition-variable signal (svc 0x1d) or address signal (0x35) to the wake of a
+ * thread that was waiting on that key (0x1c / 0x34), i.e. what each job handoff costs in our scheduling. */
+#if defined(__PROSPERO__)
+enum { WAKE_SLOTS = 1024 };
+static struct { atomic_uint_fast64_t key, at; } wake_signals[WAKE_SLOTS];
+static atomic_uint_fast64_t wake_count, wake_ns, wake_max_ns, wake_over100;
+
+static void wake_note_signal(uint64_t key, uint64_t now)
+{
+    const unsigned slot = (unsigned)((key * UINT64_C(0x9e3779b97f4a7c15)) >> 54) & (WAKE_SLOTS - 1);
+    atomic_store_explicit(&wake_signals[slot].at, now, memory_order_relaxed);
+    atomic_store_explicit(&wake_signals[slot].key, key, memory_order_release);
+}
+
+static void wake_note_wait(uint64_t key, uint64_t started, uint64_t now)
+{
+    const unsigned slot = (unsigned)((key * UINT64_C(0x9e3779b97f4a7c15)) >> 54) & (WAKE_SLOTS - 1);
+    if (atomic_load_explicit(&wake_signals[slot].key, memory_order_acquire) != key)
+        return;
+    const uint64_t at = atomic_load_explicit(&wake_signals[slot].at, memory_order_relaxed);
+    if (at <= started || at > now)
+        return; /* no signal during this wait (a timeout, or the signal came first) */
+    const uint64_t ns = now - at;
+    atomic_fetch_add_explicit(&wake_count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&wake_ns, ns, memory_order_relaxed);
+    if (ns > UINT64_C(100000))
+        atomic_fetch_add_explicit(&wake_over100, 1, memory_order_relaxed);
+    uint_fast64_t peak = atomic_load_explicit(&wake_max_ns, memory_order_relaxed);
+    while (ns > peak && !atomic_compare_exchange_weak_explicit(&wake_max_ns, &peak, ns, memory_order_relaxed,
+                                                                memory_order_relaxed)) {}
+}
+#endif
+
 static void report_load_stats(void)
 {
     static uint64_t window_start, fsp_bytes_seen, presents;
+    /* Frame times: hitches a 5 s average hides (one 100 ms frame costs only ~0.5 fps of the window's mean). */
+    static uint64_t last_frame, frame_max, over33, over50, over100;
     const uint64_t now = stat_now_ns();
     ++presents;
+    if (last_frame) {
+        const uint64_t frame = now - last_frame;
+        frame_max = frame > frame_max ? frame : frame_max;
+        over33 += frame > UINT64_C(33400000);
+        over50 += frame > UINT64_C(50000000);
+        over100 += frame > UINT64_C(100000000);
+    }
+    last_frame = now;
 #if defined(__PROSPERO__)
     atomic_fetch_add_explicit(&timeline_presents, 1, memory_order_relaxed);
 #endif
@@ -3147,6 +3223,17 @@ static void report_load_stats(void)
             fprintf(probe_log, " %#x=%" PRIu64 "/%.0fms", number, calls, ns * ms);
     }
     fputc('\n', probe_log);
+    fprintf(probe_log, "Frame times max_ms=%.1f over33ms=%" PRIu64 " over50ms=%" PRIu64 " over100ms=%" PRIu64 "\n",
+            frame_max * ms, over33, over50, over100);
+    frame_max = over33 = over50 = over100 = 0;
+#if defined(__PROSPERO__)
+    {
+        const uint64_t n = atomic_exchange(&wake_count, 0), total = atomic_exchange(&wake_ns, 0);
+        fprintf(probe_log, "Guest wakes n=%" PRIu64 " avg_us=%.1f max_us=%.1f over100us=%" PRIu64 "\n", n,
+                n ? total / 1000.0 / n : 0.0, atomic_exchange(&wake_max_ns, 0) / 1000.0,
+                (uint64_t)atomic_exchange(&wake_over100, 0));
+    }
+#endif
     report_stat_names(probe_log, window);
     report_thread_stats(probe_log);
     nvn_replay_report_skips(probe_log);
@@ -4216,6 +4303,80 @@ static bool open_live_output(void)
 #endif
 
 #if !defined(_WIN32) || defined(POKOPIA_HOST_HEADLESS_PRESENT)
+/* Causal delay test (debug/delay in the mailbox: "tid[,tid...] microseconds", e.g. "24 2000"; empty or absent:
+ * off). Once a frame, at the game's present, every listed guest thread spins that long at its next system call;
+ * tid 0 is the replay worker, which spins while it makes the present. A step on the frame's critical path costs
+ * frames when delayed; one off it does not. Spinning keeps the core busy, like more work would. */
+#if defined(__PROSPERO__)
+enum { DELAY_TIDS = 128 };
+static volatile unsigned delay_us;
+static volatile uint8_t delay_listed[DELAY_TIDS];
+static atomic_uchar delay_pending[DELAY_TIDS];
+
+static void delay_spin(void)
+{
+    const unsigned us = delay_us;
+    if (!us)
+        return;
+    const uint64_t end = stat_now_ns() + (uint64_t)us * 1000u;
+    while (stat_now_ns() < end)
+        __builtin_ia32_pause();
+}
+
+static void delay_frame_mark(void)
+{
+    if (!delay_us)
+        return;
+    for (unsigned tid = 1; tid < DELAY_TIDS; ++tid)
+        if (delay_listed[tid])
+            atomic_store_explicit(&delay_pending[tid], 1, memory_order_relaxed);
+}
+
+static void delay_at_svc(void)
+{
+    if (!delay_us)
+        return;
+    const uint64_t tid = pokopia_trace_guest_tid();
+    if (tid && tid < DELAY_TIDS && atomic_exchange_explicit(&delay_pending[tid], 0, memory_order_relaxed))
+        delay_spin();
+}
+
+static void delay_read(const char *directory)
+{
+    char path[256];
+    snprintf(path, sizeof path, "%s/delay", directory);
+    FILE *file = fopen(path, "r");
+    char line[256] = "";
+    if (file) {
+        if (!fgets(line, sizeof line, file))
+            line[0] = '\0';
+        fclose(file);
+    }
+    static char last[256];
+    if (!strcmp(line, last))
+        return;
+    snprintf(last, sizeof last, "%s", line);
+    uint8_t listed[DELAY_TIDS] = {0};
+    unsigned us = 0;
+    char *space = strchr(line, ' ');
+    if (space) {
+        *space = '\0';
+        us = (unsigned)strtoul(space + 1, NULL, 10);
+        for (char *tok = strtok(line, ","); tok; tok = strtok(NULL, ",")) {
+            const unsigned long tid = strtoul(tok, NULL, 10);
+            if (tid < DELAY_TIDS)
+                listed[tid] = 1;
+        }
+    }
+    delay_us = 0;
+    for (unsigned tid = 0; tid < DELAY_TIDS; ++tid)
+        delay_listed[tid] = listed[tid];
+    delay_us = us > 50000 ? 50000 : us;
+    fprintf(probe_log, "Delay test: %u us a frame on the listed threads\n", delay_us);
+    fflush(probe_log);
+}
+#endif
+
 static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32]);
 /* R78: a present is queued behind the frame's replay jobs and made by the
  * replay worker, so the game starts its next frame meanwhile (it waited ~30 ms
@@ -4225,6 +4386,7 @@ static NvnFrontReplyKind present_nvn_frame(const uint64_t x[32])
 {
 #if defined(__PROSPERO__)
     frame_trace("present-call", 0, x[2], 0);
+    delay_frame_mark();
 #endif
     update_guest_pad();
 #if defined(__PROSPERO__)
@@ -4271,6 +4433,10 @@ static void release_nvn_image(uint64_t window, uint32_t index)
 
 static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
 {
+#if defined(__PROSPERO__)
+    if (delay_listed[0])
+        delay_spin();
+#endif
     NvnFrontQueueInfo queue;
     NvnWindowInfo window;
     NvnFrontTextureInfo image;
@@ -4566,6 +4732,16 @@ static NvnFrontReplyKind nvn_frame_control(const char *name, uint64_t x[32])
         if (pokopia_debug_flags & POKOPIA_DEBUG_WAIT_SITES)
             trace = &sample;
         const uint64_t start = trace ? stat_now_ns() : 0;
+        /* One frame ahead (debug flags bit 31): the game's frame loop polls (timeout 0) the fence it just queued
+         * before it lets its render thread record the next frame, so recording and our replay ran one after the
+         * other (~11 + ~8 ms in busy scenes). A poll counts the fence as signalled once the worker has passed the
+         * fence before it: the render thread records frame N+1 while the worker replays frame N, never further
+         * ahead. Blocking waits keep the exact behaviour. Recompia runs the game this way (gpu_frames_ahead 2). */
+        if ((pokopia_debug_flags & (1u << 31)) && !x[1] && sync->signal_seq && sync->ahead_seq &&
+            replay_completed_now() >= sync->ahead_seq) {
+            x[0] = 0;
+            return NVN_FRONT_HANDLED;
+        }
 #endif
         VkResult result = wait_nvn_sync_traced(&graphics, sync, 0, trace);
         const bool blocked = result == VK_TIMEOUT && x[1];
@@ -4981,8 +5157,13 @@ static uint64_t replay_enqueue_item(int kind, void *object, const uint64_t *args
         replay_wait_for(replay_submitted - (REPLAY_QUEUE - 2));
     pthread_mutex_lock(&replay_mutex);
     const uint64_t seq = ++replay_submitted;
-    if (kind == 1)
+    static uint64_t last_present_seq; /* frame boundaries in the queue */
+    if (kind == 1) {
         ((NvnHostSync *)object)->signal_seq = seq;
+        ((NvnHostSync *)object)->ahead_seq = last_present_seq;
+    } else if (kind == 2) {
+        last_present_seq = seq;
+    }
     ReplayItem *slot = &replay_items[replay_item_tail++ % REPLAY_QUEUE];
     *slot = (ReplayItem){kind, object, seq, {0}};
     if (args)
@@ -6892,6 +7073,9 @@ static void guest_svc_inner(Ctx *context, uint32_t number);
 
 void guest_svc(Ctx *context, uint32_t number)
 {
+#if defined(__PROSPERO__) && defined(POKOPIA_GFX)
+    delay_at_svc();
+#endif
 #ifndef _WIN32
     /* Time includes blocking waits, so WaitSynchronization / ArbitrateLock
      * show how long guest threads sit idle versus work inside HLE. */
@@ -6939,7 +7123,16 @@ void guest_svc(Ctx *context, uint32_t number)
     if (profile_gate)
         atomic_store_explicit(&wait_work_gate, start, memory_order_release);
 #endif
+#if defined(__PROSPERO__)
+    const uint64_t wake_key = number == 0x1c ? context->x[1] : number == 0x34 ? context->x[0] : 0;
+    if (number == 0x1d || number == 0x35)
+        wake_note_signal(context->x[0], start);
+#endif
     guest_svc_inner(context, number);
+#if defined(__PROSPERO__)
+    if (wake_key)
+        wake_note_wait(wake_key, start, stat_now_ns());
+#endif
 #if defined(__PROSPERO__) && defined(POKOPIA_GFX)
     if (profile_gate)
         atomic_store_explicit(&wait_work_gate, 0, memory_order_release);

@@ -31,7 +31,7 @@ static uint64_t draw_now_ns(void)
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(BeginCommandBuffer) X(EndCommandBuffer) \
     X(CmdPipelineBarrier) X(CmdCopyImage) X(CmdBeginRendering) X(CmdEndRendering) X(CmdBindPipeline) \
     X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDrawIndexed) X(CmdDraw) \
-    X(CmdClearColorImage) X(CmdSetViewport) X(CmdSetScissor) X(ResetCommandBuffer)
+    X(CmdClearColorImage) X(CmdSetViewport) X(CmdSetScissor) X(ResetCommandBuffer) X(CreateBufferView)
 
 typedef struct {
 #define DECLARE(name) PFN_vk##name name;

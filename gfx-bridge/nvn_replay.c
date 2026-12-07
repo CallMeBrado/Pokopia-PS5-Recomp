@@ -1299,11 +1299,17 @@ static NvnFrontReplyKind bind_vertex_state(NvnReplay *replay, const uint64_t x[3
     return NVN_FRONT_HANDLED;
 }
 
+/* Name tests in the dispatch chains: the length first (one integer compare rejects nearly every name), then the
+ * bytes. The chains ran ~70 libc strcmp calls on names sharing the 16-character "nvnCommandBuffer" prefix,
+ * ~15% of the render thread's own time on the game's critical path (12-07). Needs name_len in scope. */
+#define NAME_IS(lit) (name_len == sizeof(lit) - 1 && !memcmp(name, lit, sizeof(lit) - 1))
+
 static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, const uint64_t x[32])
 {
+    const size_t name_len = strlen(name);
     NvnFront *front = replay->config.front;
     Recording *r = *find_recording(replay, x[0]);
-    if (!strcmp(name, "nvnCommandBufferBindColorState")) {
+    if (NAME_IS("nvnCommandBufferBindColorState")) {
         NvnFrontColorInfo state;
         if (!r || !nvn_front_read_color(front, x[1], &state))
             return NVN_FRONT_INVALID_GUEST;
@@ -1314,7 +1320,7 @@ static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, 
         r->blend_mask = state.blend_mask;
         r->unsupported_color = state.logic_op != 3 || state.alpha_func != 8;
         r->raster_bound |= 1;
-    } else if (!strcmp(name, "nvnCommandBufferBindChannelMaskState")) {
+    } else if (NAME_IS("nvnCommandBufferBindChannelMaskState")) {
         uint32_t masks;
         if (!r || !nvn_front_read_channel_masks(front, x[1], &masks))
             return NVN_FRONT_INVALID_GUEST;
@@ -1323,7 +1329,7 @@ static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, 
         r->color_write_mask = masks & 15;
         r->color_write_masks = masks;
         r->raster_bound |= 2;
-    } else if (!strcmp(name, "nvnCommandBufferBindPolygonState")) {
+    } else if (NAME_IS("nvnCommandBufferBindPolygonState")) {
         NvnFrontPolygonInfo state;
         if (!r || !nvn_front_read_polygon(front, x[1], &state))
             return NVN_FRONT_INVALID_GUEST;
@@ -1338,7 +1344,7 @@ static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, 
         r->polygon_offset_fill = (state.offset_enables & 4u) != 0;
         r->unsupported_polygon = false;
         r->raster_bound |= 4;
-    } else if (!strcmp(name, "nvnCommandBufferBindDepthStencilState")) {
+    } else if (NAME_IS("nvnCommandBufferBindDepthStencilState")) {
         NvnFrontDepthStencilInfo state;
         if (!r || !nvn_front_read_depth_stencil(front, x[1], &state))
             return NVN_FRONT_INVALID_GUEST;
@@ -1352,7 +1358,7 @@ static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, 
         r->stencil_faces[0] = state.front;
         r->stencil_faces[1] = state.back;
         r->raster_bound |= 8;
-    } else if (!strcmp(name, "nvnCommandBufferBindMultisampleState")) {
+    } else if (NAME_IS("nvnCommandBufferBindMultisampleState")) {
         NvnFrontMultisampleInfo state;
         if (!r || !nvn_front_read_multisample(front, x[1], &state))
             return NVN_FRONT_INVALID_GUEST;
@@ -1360,7 +1366,7 @@ static NvnFrontReplyKind bind_raster_state(NvnReplay *replay, const char *name, 
             return NVN_FRONT_BOUNDARY;
         r->unsupported_multisample = state.enabled || state.alpha_to_coverage ||
                                      state.samples > 1 || state.raster_samples > 1;
-    } else if (!strcmp(name, "nvnCommandBufferBindBlendState")) {
+    } else if (NAME_IS("nvnCommandBufferBindBlendState")) {
         NvnFrontBlendInfo state;
         if (!r || !nvn_front_read_blend(front, x[1], &state))
             return NVN_FRONT_INVALID_GUEST;
@@ -2635,6 +2641,7 @@ static bool generic_resolve_texel(const NvnReplayConfig *config, uint64_t device
 static uint64_t texel_epoch = 1;
 
 bool pokopia_live_generic_direct(const void *data, size_t bytes);
+bool pokopia_live_generic_texel_direct(const void *data, size_t bytes);
 
 /* R80: a shader's resource list parsed once (it was re-parsed with strcspn and
  * strtoul for every draw). Entries hold a copy of the string they parsed. */
@@ -3051,10 +3058,19 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
     }
 
     for (uint32_t i = 0; i < draw.texture_count; ++i) {
+        draw.textures[i].texel_data = NULL;
         PokopiaVkTexel *texel = draw.textures[i].texel;
-        if (!texel || texel->refresh_epoch == texel_epoch)
+        if (!texel)
             continue;
         const PokopiaLiveDrawSpan bytes = draw_span(config, device, (BufferRange){texel_sources[i], texel->bytes});
+        /* Read in place over the imported guest heap (debug flags bit 23: copy, as before 1.3.1) */
+        if (bytes.data && !(pokopia_debug_flags & (1u << 23)) &&
+            pokopia_live_generic_texel_direct(bytes.data, texel->bytes)) {
+            draw.textures[i].texel_data = bytes.data;
+            continue;
+        }
+        if (texel->refresh_epoch == texel_epoch)
+            continue;
         if (!bytes.data || pokopia_vk_texel_refresh(texel, bytes.data, texel->bytes) != VK_SUCCESS)
             GENERIC_SKIP("general draw: texture buffer refresh failed");
         texel->refresh_epoch = texel_epoch;
@@ -3470,6 +3486,7 @@ static NvnFrontReplyKind run_compute_generic(NvnReplay *replay, uint64_t device,
         return NVN_FRONT_HANDLED;
 
     for (uint32_t i = 0; i < c.texture_count; ++i) {
+        c.textures[i].texel_data = NULL; /* compute keeps the copy */
         PokopiaVkTexel *texel = c.textures[i].texel;
         if (!texel || texel->refresh_epoch == texel_epoch)
             continue;
@@ -3929,6 +3946,7 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
 {
     if (!replay || !name || !x)
         return NVN_FRONT_NOT_OURS;
+    const size_t name_len = strlen(name);
     nvn_replay_boundary_reason = NULL;
     replay->memory_request = (NvnReplayMemoryRequest){0};
     if (static_key) {
@@ -3937,94 +3955,94 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
             return dispatch_hot_command(replay, x, command);
     }
     /* R78: the most frequent recording calls first (draws sat ~45 compares down). */
-    if (!strcmp(name, "nvnCommandBufferDrawElementsBaseVertex"))
+    if (NAME_IS("nvnCommandBufferDrawElementsBaseVertex"))
         return dispatch_hot_command(replay, x, HOT_DRAW_BASE_VERTEX);
-    if (!strcmp(name, "nvnCommandBufferBindVertexBuffer"))
+    if (NAME_IS("nvnCommandBufferBindVertexBuffer"))
         return dispatch_hot_command(replay, x, HOT_BIND_VERTEX);
-    if (!strcmp(name, "nvnCommandBufferBindUniformBuffer"))
+    if (NAME_IS("nvnCommandBufferBindUniformBuffer"))
         return dispatch_hot_command(replay, x, HOT_BIND_UNIFORM);
-    if (!strcmp(name, "nvnCommandBufferBindTexture"))
+    if (NAME_IS("nvnCommandBufferBindTexture"))
         return dispatch_hot_command(replay, x, HOT_BIND_TEXTURE);
-    if (!strcmp(name, "nvnCommandBufferBindProgram"))
+    if (NAME_IS("nvnCommandBufferBindProgram"))
         return dispatch_hot_command(replay, x, HOT_BIND_PROGRAM);
-    if (!strcmp(name, "nvnCommandBufferBeginRecording"))
+    if (NAME_IS("nvnCommandBufferBeginRecording"))
         return begin_recording(replay, x[0]);
-    if (!strcmp(name, "nvnCommandBufferCopyBufferToBuffer"))
+    if (NAME_IS("nvnCommandBufferCopyBufferToBuffer"))
         return record_copy(replay, x);
-    if (!strcmp(name, "nvnCommandBufferCopyTextureToTexture"))
+    if (NAME_IS("nvnCommandBufferCopyTextureToTexture"))
         return record_copy_texture(replay, x);
-    if (!strcmp(name, "nvnCommandBufferSetCopyRowStride"))
+    if (NAME_IS("nvnCommandBufferSetCopyRowStride"))
         return set_copy_stride(replay, x, false);
-    if (!strcmp(name, "nvnCommandBufferSetCopyImageStride"))
+    if (NAME_IS("nvnCommandBufferSetCopyImageStride"))
         return set_copy_stride(replay, x, true);
-    if (!strcmp(name, "nvnCommandBufferCopyTextureToBuffer"))
+    if (NAME_IS("nvnCommandBufferCopyTextureToBuffer"))
         return record_copy_to_buffer(replay, x, true);
-    if (!strcmp(name, "nvnCommandBufferCopyBufferToTexture"))
+    if (NAME_IS("nvnCommandBufferCopyBufferToTexture"))
         return record_copy_to_buffer(replay, x, false);
-    if (!strcmp(name, "nvnCommandBufferReportCounter"))
+    if (NAME_IS("nvnCommandBufferReportCounter"))
         return record_timestamp(replay, x);
-    if (!strcmp(name, "nvnCommandBufferSetRenderTargets"))
+    if (NAME_IS("nvnCommandBufferSetRenderTargets"))
         return set_render_targets(replay, x);
-    if (!strcmp(name, "nvnCommandBufferSetShaderScratchMemory"))
+    if (NAME_IS("nvnCommandBufferSetShaderScratchMemory"))
         return set_scratch(replay, x);
-    if (!strcmp(name, "nvnCommandBufferSetTexturePool"))
+    if (NAME_IS("nvnCommandBufferSetTexturePool"))
         return set_descriptor_pool(replay, x, false);
-    if (!strcmp(name, "nvnCommandBufferSetSamplerPool"))
+    if (NAME_IS("nvnCommandBufferSetSamplerPool"))
         return set_descriptor_pool(replay, x, true);
-    if (!strcmp(name, "nvnCommandBufferBindProgram"))
+    if (NAME_IS("nvnCommandBufferBindProgram"))
         return dispatch_hot_command(replay, x, HOT_BIND_PROGRAM);
-    if (!strcmp(name, "nvnCommandBufferBindImage"))
+    if (NAME_IS("nvnCommandBufferBindImage"))
         return bind_image(replay, x);
-    if (!strcmp(name, "nvnCommandBufferBindTexture"))
+    if (NAME_IS("nvnCommandBufferBindTexture"))
         return dispatch_hot_command(replay, x, HOT_BIND_TEXTURE);
-    if (!strcmp(name, "nvnCommandBufferBindVertexBuffer"))
+    if (NAME_IS("nvnCommandBufferBindVertexBuffer"))
         return dispatch_hot_command(replay, x, HOT_BIND_VERTEX);
-    if (!strcmp(name, "nvnCommandBufferBindVertexBuffers"))
+    if (NAME_IS("nvnCommandBufferBindVertexBuffers"))
         return bind_buffers(replay, x, false, true);
-    if (!strcmp(name, "nvnCommandBufferBindVertexAttribState"))
+    if (NAME_IS("nvnCommandBufferBindVertexAttribState"))
         return dispatch_hot_command(replay, x, HOT_BIND_ATTRIB_STATE);
-    if (!strcmp(name, "nvnCommandBufferBindVertexStreamState"))
+    if (NAME_IS("nvnCommandBufferBindVertexStreamState"))
         return dispatch_hot_command(replay, x, HOT_BIND_STREAM_STATE);
-    if (!strcmp(name, "nvnCommandBufferBindUniformBuffer"))
+    if (NAME_IS("nvnCommandBufferBindUniformBuffer"))
         return dispatch_hot_command(replay, x, HOT_BIND_UNIFORM);
-    if (!strcmp(name, "nvnCommandBufferBindUniformBuffers"))
+    if (NAME_IS("nvnCommandBufferBindUniformBuffers"))
         return bind_buffers(replay, x, true, true);
-    if (!strcmp(name, "nvnCommandBufferBindStorageBuffer"))
+    if (NAME_IS("nvnCommandBufferBindStorageBuffer"))
         return (uint32_t)x[1] == NVN_SHADER_COMPUTE ?
             bind_compute_buffer(replay, *find_recording(replay, x[0]), x, false) : NVN_FRONT_BOUNDARY;
-    if (!strcmp(name, "nvnCommandBufferSetViewport"))
+    if (NAME_IS("nvnCommandBufferSetViewport"))
         return set_rectangle(replay, x, true, false);
-    if (!strcmp(name, "nvnCommandBufferSetViewports"))
+    if (NAME_IS("nvnCommandBufferSetViewports"))
         return set_rectangle(replay, x, true, true);
-    if (!strcmp(name, "nvnCommandBufferSetScissor"))
+    if (NAME_IS("nvnCommandBufferSetScissor"))
         return set_rectangle(replay, x, false, false);
-    if (!strcmp(name, "nvnCommandBufferSetScissors"))
+    if (NAME_IS("nvnCommandBufferSetScissors"))
         return set_rectangle(replay, x, false, true);
-    if (!strcmp(name, "nvnCommandBufferSetDepthRange"))
+    if (NAME_IS("nvnCommandBufferSetDepthRange"))
         return float_args ? set_depth_range(replay, x, float_args) : NVN_FRONT_INVALID_GUEST;
-    if (!strcmp(name, "nvnCommandBufferSetDepthRanges"))
+    if (NAME_IS("nvnCommandBufferSetDepthRanges"))
         return set_depth_range(replay, x, NULL);
     if (!strncmp(name, "nvnCommandBufferBind", sizeof "nvnCommandBufferBind" - 1)) {
         NvnFrontReplyKind raster = bind_raster_state(replay, name, x);
         if (raster != NVN_FRONT_NOT_OURS)
             return raster;
     }
-    if (!strcmp(name, "nvnCommandBufferClearColor"))
+    if (NAME_IS("nvnCommandBufferClearColor"))
         return record_clear(replay, x);
-    if (!strcmp(name, "nvnCommandBufferClearDepthStencil"))
+    if (NAME_IS("nvnCommandBufferClearDepthStencil"))
         return record_depth_clear(replay, x, float_args);
-    if (!strcmp(name, "nvnCommandBufferBarrier"))
+    if (NAME_IS("nvnCommandBufferBarrier"))
         return record_barrier(replay, x);
     /* 1.2.6: calls the game makes (Recompia's NVN2 table, main_use = used) that had no handler, so
      * any of them would have stopped the game. Debug groups and the tile size have no effect
      * here; transform feedback (capturing vertex output) is not replayed, and like other
      * unmodelled commands it is skipped with its command memory charged. */
-    if (!strcmp(name, "nvnCommandBufferPushDebugGroupGraphics") || !strcmp(name, "nvnCommandBufferPushDebugGroupCompute") ||
-        !strcmp(name, "nvnCommandBufferPopDebugGroupGraphics") || !strcmp(name, "nvnCommandBufferPopDebugGroupCompute") ||
-        !strcmp(name, "nvnCommandBufferSetTiledCacheTileSize") ||
-        !strcmp(name, "nvnCommandBufferBeginTransformFeedback") || !strcmp(name, "nvnCommandBufferEndTransformFeedback") ||
-        !strcmp(name, "nvnCommandBufferBindTransformFeedbackBuffer") ||
-        !strcmp(name, "nvnCommandBufferDrawTransformFeedback")) {
+    if (NAME_IS("nvnCommandBufferPushDebugGroupGraphics") || NAME_IS("nvnCommandBufferPushDebugGroupCompute") ||
+        NAME_IS("nvnCommandBufferPopDebugGroupGraphics") || NAME_IS("nvnCommandBufferPopDebugGroupCompute") ||
+        NAME_IS("nvnCommandBufferSetTiledCacheTileSize") ||
+        NAME_IS("nvnCommandBufferBeginTransformFeedback") || NAME_IS("nvnCommandBufferEndTransformFeedback") ||
+        NAME_IS("nvnCommandBufferBindTransformFeedbackBuffer") ||
+        NAME_IS("nvnCommandBufferDrawTransformFeedback")) {
         Recording *r = *find_recording(replay, x[0]);
         if (!r)
             return NVN_FRONT_INVALID_GUEST;
@@ -4038,31 +4056,31 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
             ++skip_counts[SKIP_RECORD];
         return NVN_FRONT_HANDLED;
     }
-    if (!strcmp(name, "nvnCommandBufferSetTiledCacheAction"))
+    if (NAME_IS("nvnCommandBufferSetTiledCacheAction"))
         return disable_tiled_cache(replay, x);
-    if (!strcmp(name, "nvnCommandBufferSetStencilValueMask"))
+    if (NAME_IS("nvnCommandBufferSetStencilValueMask"))
         return set_stencil_value(replay, x, STENCIL_VALUE_MASK);
-    if (!strcmp(name, "nvnCommandBufferSetStencilMask"))
+    if (NAME_IS("nvnCommandBufferSetStencilMask"))
         return set_stencil_value(replay, x, STENCIL_WRITE_MASK);
-    if (!strcmp(name, "nvnCommandBufferSetStencilRef"))
+    if (NAME_IS("nvnCommandBufferSetStencilRef"))
         return set_stencil_value(replay, x, STENCIL_REFERENCE);
-    if (!strcmp(name, "nvnCommandBufferSetDepthBounds") ||
-        !strcmp(name, "nvnCommandBufferSetPrimitiveRestart") ||
-        !strcmp(name, "nvnCommandBufferSetRasterizerDiscard"))
+    if (NAME_IS("nvnCommandBufferSetDepthBounds") ||
+        NAME_IS("nvnCommandBufferSetPrimitiveRestart") ||
+        NAME_IS("nvnCommandBufferSetRasterizerDiscard"))
         return disable_raster_option(replay, x, 4);
-    if (!strcmp(name, "nvnCommandBufferSetPolygonOffsetClamp"))
+    if (NAME_IS("nvnCommandBufferSetPolygonOffsetClamp"))
         return set_polygon_offset(replay, x[0], float_args);
-    if (!strcmp(name, "nvnCommandBufferSetPatchSize"))
+    if (NAME_IS("nvnCommandBufferSetPatchSize"))
         return set_patch_size(replay, x);
-    if (!strcmp(name, "nvnCommandBufferDrawArrays"))
+    if (NAME_IS("nvnCommandBufferDrawArrays"))
         return record_draw(replay, x, false, false, false);
-    if (!strcmp(name, "nvnCommandBufferDrawElements"))
+    if (NAME_IS("nvnCommandBufferDrawElements"))
         return record_draw(replay, x, true, false, false);
-    if (!strcmp(name, "nvnCommandBufferDrawElementsBaseVertex"))
+    if (NAME_IS("nvnCommandBufferDrawElementsBaseVertex"))
         return dispatch_hot_command(replay, x, HOT_DRAW_BASE_VERTEX);
-    if (!strcmp(name, "nvnCommandBufferDrawElementsInstanced"))
+    if (NAME_IS("nvnCommandBufferDrawElementsInstanced"))
         return dispatch_hot_command(replay, x, HOT_DRAW_INSTANCED);
-    if (!strcmp(name, "nvnCommandBufferDrawArraysInstanced")) {
+    if (NAME_IS("nvnCommandBufferDrawArraysInstanced")) {
         /* 1.2.4: (cmd, mode, first, count, baseInstance, instanceCount). First seen loading a save
          * in the evening (TRIANGLE_STRIP, 4 vertices, 8 instances); unhandled, it stopped the game.
          * The instance arguments go where DrawElementsInstanced keeps them (x[6], x[7]). */
@@ -4072,8 +4090,8 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
         args[7] = x[5];
         return record_draw(replay, args, false, false, true);
     }
-    if (!strcmp(name, "nvnCommandBufferDrawArraysIndirect") ||
-        !strcmp(name, "nvnCommandBufferDrawElementsIndirect")) {
+    if (NAME_IS("nvnCommandBufferDrawArraysIndirect") ||
+        NAME_IS("nvnCommandBufferDrawElementsIndirect")) {
         /* R75: the world issues indirect draws (first seen DrawArraysIndirect
          * with QUADS, args written by compute). Not replayed yet: skipped with
          * 24 / 32 command bytes charged (inferred), like an unmodelled draw. */
@@ -4086,15 +4104,15 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
         ++skip_counts[SKIP_RECORD];
         return NVN_FRONT_HANDLED;
     }
-    if (!strcmp(name, "nvnCommandBufferDispatchCompute"))
+    if (NAME_IS("nvnCommandBufferDispatchCompute"))
         return record_dispatch(replay, x);
-    if (!strcmp(name, "nvnCommandBufferFenceSync"))
+    if (NAME_IS("nvnCommandBufferFenceSync"))
         return record_sync(replay, x, false);
-    if (!strcmp(name, "nvnCommandBufferWaitSync"))
+    if (NAME_IS("nvnCommandBufferWaitSync"))
         return record_sync(replay, x, true);
-    if (!strcmp(name, "nvnCommandBufferEndRecording"))
+    if (NAME_IS("nvnCommandBufferEndRecording"))
         return end_recording(replay, x);
-    if (!strcmp(name, "nvnDeviceFinalizeCommandHandle")) {
+    if (NAME_IS("nvnDeviceFinalizeCommandHandle")) {
         if (!x[1])
             return NVN_FRONT_INVALID_GUEST;
         RecordedList **link = find_list(replay, x[1]);
@@ -4114,9 +4132,9 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
         remove_list(replay, link);
         return NVN_FRONT_HANDLED;
     }
-    bool submit_commands = !strcmp(name, "nvnQueueSubmitCommands");
-    bool finish = !strcmp(name, "nvnQueueFinish");
-    if (!submit_commands && !finish && strcmp(name, "nvnQueueFlush"))
+    bool submit_commands = NAME_IS("nvnQueueSubmitCommands");
+    bool finish = NAME_IS("nvnQueueFinish");
+    if (!submit_commands && !finish && !NAME_IS("nvnQueueFlush"))
         return NVN_FRONT_NOT_OURS;
     NvnFrontQueueInfo queue;
     if (!nvn_front_get_queue(replay->config.front, x[0], &queue))

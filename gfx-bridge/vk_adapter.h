@@ -37,6 +37,9 @@ typedef struct PokopiaVkTexture {
     struct { uint64_t key; VkImageView view; } swizzle_views[8];
     /* R66: copy sampled by draws that also render to this texture. */
     struct PokopiaVkTexture *feedback_copy;
+    /* 12-07: draws that may have written this texture as an attachment, and the count and batch operation epoch
+     * its feedback copy was taken at: an unchanged copy is reused (live_draw_generic.inc). */
+    uint64_t draw_writes, copy_writes, copy_epoch;
     /* R66: last guest bytes copied in for CPU-written linear textures. */
     void *guest_shadow;
     uint64_t linear_epoch; /* R78: replay job of the last linear sync */
