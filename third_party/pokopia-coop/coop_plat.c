@@ -46,7 +46,26 @@ void cplat_close(csock s) { if (s != CSOCK_BAD) closesocket(s); }
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__PROSPERO__)   // PS5 port: fcntl's O_NONBLOCK alone left sockets blocking (a read waited until the relay closed the link)
+#include <sys/ioctl.h>
+#include <sys/filio.h>
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0x80
+#endif
+#define SO_NBIO_SCE 0x1200   // Sony's own non-blocking socket option (sceNet SCE_NET_SO_NBIO)
+#define NOWAIT MSG_DONTWAIT  // and every read and write asks not to wait, which needs no socket flag at all
+static void set_nonblock(csock s) {
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NBIO_SCE, &one, sizeof one);
+    ioctl(s, FIONBIO, &one);
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+}
+#else
 static void set_nonblock(csock s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
+#endif
+#ifndef NOWAIT
+#define NOWAIT 0
+#endif
 static int would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR; }
 int cplat_init(void) { return 0; }
 void cplat_fini(void) {}
@@ -154,9 +173,9 @@ int64_t cplat_send(csock s, const void *p, size_t n) {
 #ifdef _WIN32
     int k = send(s, (const char *)p, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
 #else
-    int fl = 0;
+    int fl = NOWAIT;
 #ifdef MSG_NOSIGNAL
-    fl = MSG_NOSIGNAL;
+    fl |= MSG_NOSIGNAL;
 #endif
     ssize_t k = send(s, p, n, fl);
 #endif
@@ -167,7 +186,7 @@ int64_t cplat_recv(csock s, void *p, size_t n) {
 #ifdef _WIN32
     int k = recv(s, (char *)p, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
 #else
-    ssize_t k = recv(s, p, n, 0);
+    ssize_t k = recv(s, p, n, NOWAIT);
 #endif
     if (k >= 0) return (int64_t)k;
     return would_block() ? -1 : -2;
@@ -177,7 +196,7 @@ int cplat_sendto(csock s, const void *p, size_t n, uint32_t ip, uint16_t port) {
 #ifdef _WIN32
     int k = sendto(s, (const char *)p, (int)n, 0, (struct sockaddr *)&a, sizeof a);
 #else
-    ssize_t k = sendto(s, p, n, 0, (struct sockaddr *)&a, sizeof a);
+    ssize_t k = sendto(s, p, n, NOWAIT, (struct sockaddr *)&a, sizeof a);
 #endif
     return k >= 0 || would_block() ? 0 : -2;
 }
@@ -188,7 +207,7 @@ int64_t cplat_recvfrom(csock s, void *p, size_t n, uint32_t *ip, uint16_t *port)
     int k = recvfrom(s, (char *)p, (int)n, 0, (struct sockaddr *)&a, &l);
     if (k < 0) { int e = WSAGetLastError(); return e == WSAEWOULDBLOCK ? -1 : e == WSAECONNRESET || e == WSAEMSGSIZE ? -3 : -2; }   // both consumed what they report
 #else
-    ssize_t k = recvfrom(s, p, n, 0, (struct sockaddr *)&a, &l);
+    ssize_t k = recvfrom(s, p, n, NOWAIT, (struct sockaddr *)&a, &l);
     if (k < 0) return would_block() ? -1 : errno == ECONNREFUSED ? -3 : -2;
 #endif
     if (a.sin_family != AF_INET) return -3;

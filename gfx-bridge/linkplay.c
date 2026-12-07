@@ -3,6 +3,7 @@
  * (GPL-3.0-or-later): mode auto, internet play through a relay with no room code, so the room is listed
  * there and Visit a Friend lists the relay's rooms. */
 #include "linkplay.h"
+#include "../third_party/pokopia-coop/coop_int.h"
 
 #include "port_settings.h"
 
@@ -10,7 +11,9 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -154,6 +157,30 @@ coop_node *pokopia_linkplay_node(void)
             snprintf(line, sizeof line, "linkplay: %s (relay " LINKPLAY_RELAY ", room list %s)",
                      n ? "node ready" : "the co-op module did not start: Link Play off", c.x_list ? "on" : "off");
             say(line);
+            if (n) { /* sockets must not block: a blocking read held the co-op lock until the relay hung up (12-06) */
+                const csock probe = cplat_udp_open(0, 0, NULL);
+                if (probe != CSOCK_BAD) {
+                    uint8_t byte;
+                    uint32_t ip;
+                    uint16_t port;
+                    const struct timeval wait = { .tv_sec = 1 }; /* if it does block, give up after a second */
+                    setsockopt(probe, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+                    const int64_t start = cplat_now_ms();
+                    const int64_t got = cplat_recvfrom(probe, &byte, 1, &ip, &port);
+                    const int64_t took = cplat_now_ms() - start;
+                    /* and a plain read, without the per-call flag: does the socket flag (SO_NBIO / FIONBIO) hold? */
+                    const int64_t plain_start = cplat_now_ms();
+                    (void)recv(probe, &byte, 1, 0);
+                    const int64_t plain = cplat_now_ms() - plain_start;
+                    cplat_close(probe);
+                    snprintf(line, sizeof line,
+                             "linkplay: socket reads %s (an empty read returned %lld after %lld ms; without the "
+                             "per-call flag %lld ms)",
+                             got == -1 && took < 100 ? "do not wait" : "WAIT", (long long)got, (long long)took,
+                             (long long)plain);
+                    say(line);
+                }
+            }
             node = n;
         }
     }

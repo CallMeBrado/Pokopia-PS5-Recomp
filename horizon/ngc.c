@@ -59,6 +59,75 @@ static void echo(HznNgc *s, const HznHipcRequest *r)
         memmove(dst, src, n);
 }
 
+/* nn::settings::Language order (Switchbrew): the LanguageCode of each, NUL padded to 8 bytes. */
+static const char languages[][8] = { "ja",      "en-US", "fr",      "de",      "it",    "es",
+                                     "zh-CN",   "ko",    "nl",      "pt",      "ru",    "zh-TW",
+                                     "en-GB",   "fr-CA", "es-419",  "zh-Hans", "zh-Hant", "pt-BR" };
+enum { LANGUAGES = sizeof languages / sizeof languages[0], LANGUAGES_V1 = 15, LANGUAGE_OUT_OF_RANGE = (625 << 9) | 105 };
+
+/* GetAvailableLanguageCodes(2): as many codes as the output buffer holds, at most max; the count is the reply. */
+static HznNgcReply language_codes(HznNgc *s, const HznHipcRequest *r, uint8_t *tls, size_t size, bool domain,
+                                  uint32_t max)
+{
+    const HznGuestBuffer out = hzn_hipc_out(r, 0);
+    uint32_t n = (uint32_t)(out.size / 8);
+    if (n > max)
+        n = max;
+    uint8_t *dst = n && s->config.guest ? s->config.guest(s->config.opaque, out.address, (size_t)n * 8, true) : NULL;
+    if (!dst)
+        n = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        memcpy(dst + i * 8, languages[i], 8);
+    const int32_t count = (int32_t)n;
+    return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &count, sizeof count));
+}
+
+static HznNgcReply settings(HznNgc *s, const HznHipcRequest *r, const uint8_t *cmif, uint8_t *tls, size_t size,
+                            bool domain, uint32_t command)
+{
+    int32_t value = 0;
+    switch (command) {
+    case 0: /* GetLanguageCode */
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, languages[1], 8));
+    case 1: /* GetAvailableLanguageCodes */
+        return language_codes(s, r, tls, size, domain, LANGUAGES_V1);
+    case 2: { /* MakeLanguageCode */
+        const uint32_t language = hzn_cmif_read32(cmif + 16);
+        if (language >= LANGUAGES)
+            return wrote(hzn_cmif_reply_data(tls, size, domain, LANGUAGE_OUT_OF_RANGE, NULL, 0));
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, languages[language], 8));
+    }
+    case 3: /* GetAvailableLanguageCodeCount */
+        value = LANGUAGES_V1;
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &value, sizeof value));
+    case 4: /* GetRegionCode: Usa */
+        value = 1;
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &value, sizeof value));
+    case 5: /* GetAvailableLanguageCodes2 */
+        return language_codes(s, r, tls, size, domain, LANGUAGES);
+    case 6: /* GetAvailableLanguageCodeCount2 */
+        value = LANGUAGES;
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &value, sizeof value));
+    case 8: { /* GetQuestFlag: not a kiosk unit */
+        const uint8_t flag = 0;
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &flag, sizeof flag));
+    }
+    case 11: { /* GetDeviceNickName: "Pokopia PS5", NUL padded */
+        const HznGuestBuffer out = hzn_hipc_out(r, 0);
+        const size_t n = out.size < 0x80 ? (size_t)out.size : 0x80;
+        uint8_t *dst = n && s->config.guest ? s->config.guest(s->config.opaque, out.address, n, true) : NULL;
+        if (dst) {
+            static const char name[] = "Pokopia PS5";
+            memset(dst, 0, n);
+            memcpy(dst, name, n > sizeof name ? sizeof name : n - 1);
+        }
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, NULL, 0));
+    }
+    default:
+        return boundary(command);
+    }
+}
+
 HznNgcReply hzn_ngc_send_sync(HznNgc *s, uint8_t *tls, size_t size)
 {
     if (s->closed || !s->shared)
@@ -111,6 +180,8 @@ HznNgcReply hzn_ngc_send_sync(HznNgc *s, uint8_t *tls, size_t size)
         return handled(INVALID_COMBINATION);
     const uint32_t command = hzn_cmif_read32(cmif + 8);
     uint32_t value = 0;
+    if (s->kind == HZN_SET)
+        return settings(s, &r, cmif, tls, size, domain, command);
     if (s->kind == HZN_NGCT) {
         if (command == 0) /* Match: nothing matched */
             return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &value, sizeof value));

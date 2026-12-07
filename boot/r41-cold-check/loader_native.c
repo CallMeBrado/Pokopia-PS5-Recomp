@@ -1208,7 +1208,7 @@ static void stat_thread_stack_bounds(StatThread *thread)
 /* R96: frames stopped. Write every thread's state, the owner of each host
  * lock and, for threads in host code, their stacks to ps5-hang.txt. Uses its
  * own file: a thread stuck inside probe_log's lock must not stop the dump. */
-static void hang_dump(double stalled_s)
+static void hang_dump(double stalled_s, bool stacks)
 {
     FILE *out = fopen("/data/pokopia/ps5-hang.txt", "a");
     if (!out)
@@ -1233,7 +1233,7 @@ static void hang_dump(double stalled_s)
         /* Only threads in host code, as the profiler samples them every
          * millisecond: signalling threads blocked in system calls killed the
          * process during a boot loading stall. */
-        if (ctx && in_host && thread->stack_hi) {
+        if (stacks && ctx && in_host && thread->stack_hi) {
             atomic_store_explicit(&thread->hang_n, -1, memory_order_relaxed);
             atomic_store_explicit(&prof_hang_deep, 1, memory_order_relaxed);
             const bool captured = prof_request_pc(thread);
@@ -1446,8 +1446,8 @@ static void *prof_main(void *unused)
                 stalled_ticks = 0;
             } else if (++stalled_ticks == 4 || (stalled_ticks > 4 && stalled_ticks % 60 == 4 && dumps < 5)) {
                 ++dumps;
-                if (!(pokopia_debug_flags & (1u << 16))) /* bit 16: no signals to game threads */
-                    hang_dump(stalled_ticks * (PROF_PERIOD_US * 1000.0) * 1e-6);
+                /* bit 16 (release builds): no signals to game threads, so no host stacks; the rest is safe */
+                hang_dump(stalled_ticks * (PROF_PERIOD_US * 1000.0) * 1e-6, !(pokopia_debug_flags & (1u << 16)));
             }
         }
         /* R94: debug flags bit 16 pauses sampling (a SIGUSR2 to a thread in
@@ -4321,7 +4321,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1774 / 1600; /* twelve rows */
+        const uint32_t menu_h = menu_w * 1892 / 1600; /* thirteen rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -6432,8 +6432,9 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
     if (service && service->type == SERVICE_NGC) {
         const HznNgcReply reply = hzn_ngc_send_sync(&service->state.ngc, tls, 0x100);
         if (!reply.handled) {
-            fprintf(probe_log, "ngc: unsupported command %u\n", (unsigned)reply.command);
-            stop("unsupported text filter (ngc) command", reply.command);
+            fprintf(probe_log, "%s: unsupported command %u\n", service->state.ngc.kind == HZN_SET ? "set" : "ngc",
+                    (unsigned)reply.command);
+            stop("unsupported text filter (ngc) or settings (set) command", reply.command);
         }
         context->x[0] = reply.result;
         return true;
@@ -6719,7 +6720,8 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             type = SERVICE_BSD_SSL;
         } else if (strcmp(reply.service, "ldn:u") == 0) {
             type = SERVICE_LDN;
-        } else if (strcmp(reply.service, "ngc:u") == 0 || strcmp(reply.service, "ngct:u") == 0) {
+        } else if (strcmp(reply.service, "ngc:u") == 0 || strcmp(reply.service, "ngct:u") == 0 ||
+                   strcmp(reply.service, "set") == 0) {
             type = SERVICE_NGC;
         } else if (bcat || strcmp(reply.service, "nifm:u") == 0) {
             type = SERVICE_OFFLINE_APP;
@@ -6805,7 +6807,11 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             if (type == SERVICE_LDN && !hzn_ldn_init(&slot->state.ldn, HZN_LDN_CREATOR, &ldn_config))
                 stop("could not initialize the Link Play service", slot->handle);
             if (type == SERVICE_NGC &&
-                !hzn_ngc_init(&slot->state.ngc, strcmp(reply.service, "ngct:u") == 0 ? HZN_NGCT : HZN_NGC, &ngc_config))
+                !hzn_ngc_init(&slot->state.ngc,
+                              strcmp(reply.service, "ngct:u") == 0 ? HZN_NGCT
+                              : strcmp(reply.service, "set") == 0  ? HZN_SET
+                                                                   : HZN_NGC,
+                              &ngc_config))
                 stop("could not initialize the text filter service", slot->handle);
             if (type == SERVICE_FSP && !init_fsp(slot))
                 stop("could not initialize the filesystem service", slot->handle);

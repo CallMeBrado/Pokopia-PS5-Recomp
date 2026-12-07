@@ -8,7 +8,7 @@
 PokopiaSettings pokopia_settings = {
     .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
     .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-    .render_height = 1080, .anonymous_logs = true, .link_play = false,
+    .render_height = 1080, .anonymous_logs = true, .link_play = true,
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
@@ -23,7 +23,7 @@ void pokopia_settings_defaults(PokopiaSettings *settings)
     *settings = (PokopiaSettings){
         .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
         .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-        .render_height = 1080, .anonymous_logs = true, .link_play = false,
+        .render_height = 1080, .anonymous_logs = true, .link_play = true,
     };
 }
 
@@ -57,7 +57,8 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
             settings->render_height = value;
         else if (!strcmp(key, "anonymous_logs"))
             settings->anonymous_logs = value != 0;
-        else if (!strcmp(key, "link_play"))
+        /* "link_play" (1.2.8-1.2.9, hidden, written as 0 everywhere) is ignored: Link Play is on by default now */
+        else if (!strcmp(key, "internet_link_play"))
             settings->link_play = value != 0;
     }
     fclose(file);
@@ -81,8 +82,9 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "render_height = %u\n"
             "# anonymous_logs: 1 sends anonymous status, logs and screenshots to help fix the port, 0 sends nothing\n"
             "anonymous_logs = %u\n"
-            "# link_play: 1 lets the game's Link Play (Local connection) reach other players over the internet, 0 turns it off\n"
-            "link_play = %u\n",
+            "# internet_link_play: 1 lets the game's Link Play reach other players over the internet (PS5 and Recompia\n"
+            "# on PC) through Recompia's relay, 0 turns it off\n"
+            "internet_link_play = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
             settings->upscaler, settings->sharpness, settings->render_height, settings->anonymous_logs,
             settings->link_play);

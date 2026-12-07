@@ -21,6 +21,8 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 - **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
   during supported Pokémon conversations. Text entry uses an on-screen keyboard.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
+- **Online Link Play**: visit and host islands over the internet, with other PS5 players and with
+  [Recompia](https://github.com/Dittobyte/Recompia) players on PC (see [Link Play online](#link-play-online)).
 - **DLC**: the Expansion Pass from your own decrypted `.nsp`, installed in Port settings (see [DLC](#dlc)).
 - **Render resolution** of 720p, 900p, 1080p (the game's native size), 1296p or an experimental 1440p.
   1296p is the sharpest setting that holds 60 FPS outdoors; 1440p runs at about 55 FPS there.
@@ -113,9 +115,38 @@ Saves are stored separately at `/data/pokopia/save-r40`. Back up that directory 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
 for confirm, adjust the frame limit and upscaler, pick the render resolution, toggle the FPS and
-debug overlays, and turn anonymous reports on or off. A new render resolution applies the next time
-the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
+debug overlays, turn online Link Play and anonymous reports on or off, and install DLC. A new render
+resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
+
+## Link Play online
+
+The game's **Link Play** works over the internet, and it is **cross-play with
+[Recompia](https://github.com/Dittobyte/Recompia) on PC**: PS5 and PC players see the same rooms and can
+visit each other's islands. Both go through Recompia's public relay (used with its author's
+[permission](https://github.com/Dittobyte/Recompia/issues/1180)), so there is nothing to set up on your
+router: no port forwarding, no IP addresses.
+
+It is on by default. **Port settings > Link Play** shows **Internet**; set it to **Off** to keep Link Play
+from going online.
+
+**Host your island**
+
+1. In the game, open Link Play and host as usual.
+2. The PS5 opens a room on the relay. Anyone can find it with the game's search, unless you set a
+   **Link Code** in the game: then the room is private and only players who enter that code can join.
+
+**Visit someone**
+
+1. In the game, open Link Play and search (or enter the host's Link Code for a private room).
+2. Open rooms appear in the list, from PS5 and PC alike. Pick one to join.
+
+**Requirements**
+
+- Everyone needs the same game version: **Pokopia 2.0.1 (update 655360)**, which is what this port runs.
+- PC players use Recompia with no mods (or exactly the same mods): rooms only show to players whose game
+  and mods match.
+- A room you can't see usually means nobody with a matching game is hosting a public room at the moment.
 
 ## DLC
 
