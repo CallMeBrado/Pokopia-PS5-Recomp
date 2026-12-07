@@ -194,7 +194,12 @@ VkResult pokopia_present_open(PokopiaPresent *present, VkPhysicalDevice physical
 
     const VkSwapchainCreateInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-        .surface = surface, .minImageCount = caps.minImageCount,
+        /* 1.3.3: two more than the minimum. Frame generation presents twice a frame, and with the minimum the
+         * replay worker waited ~1 ms a frame for a free image (~10 fps fewer real frames in a busy area). The
+         * present ring (3 command buffers, fenced) still bounds how far ahead frames get. */
+        .surface = surface,
+        .minImageCount = caps.maxImageCount && caps.minImageCount + 2 > caps.maxImageCount ? caps.maxImageCount
+                                                                                         : caps.minImageCount + 2,
         .imageFormat = format, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
         .imageExtent = extent, .imageArrayLayers = 1, .imageUsage = usage,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,

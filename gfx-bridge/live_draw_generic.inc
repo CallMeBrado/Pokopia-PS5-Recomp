@@ -421,9 +421,11 @@ static bool generic_queries_ready(PokopiaVkAdapter *adapter)
  * end, render pass begin and compute dispatch, and around the present's FSR passes; the interval after each mark
  * is charged to it. Eight frames are averaged into /data/pokopia/ps5-gpu-passes.txt. Replay worker only. */
 enum { GP_QUERIES = 2048, GP_KEYS = 256, GP_FRAMES = 8 };
-enum { GP_BATCH_START, GP_PASS, GP_COMPUTE, GP_BATCH_GAP, GP_FSR_EASU, GP_FSR_RCAS, GP_PRESENT_COPY, GP_FRAME_END };
+enum { GP_BATCH_START, GP_PASS, GP_COMPUTE, GP_BATCH_GAP, GP_FSR_EASU, GP_FSR_RCAS, GP_PRESENT_COPY, GP_FRAME_END,
+       GP_FRAMEGEN };
 static const char *const gp_kind_names[] = {"batch start", "pass", "compute", "between batches (GPU idle)",
-                                            "FSR upscale (EASU)", "FSR sharpen (RCAS)", "present copy+overlay", "end"};
+                                            "FSR upscale (EASU)", "FSR sharpen (RCAS)", "present copy+overlay", "end",
+                                            "frame generation"};
 typedef struct {
     uint32_t kind, width, height, format, depth_format, reason, reason_format, draws;
 } GpMark;
@@ -560,6 +562,8 @@ void pokopia_gpu_passes_present(VkCommandBuffer command, int stage)
             gp_mark(command, GP_FSR_EASU, 0, 0, 0, 0);
     } else if (stage == 1) {
         gp_mark(command, GP_FSR_RCAS, 0, 0, 0, 0);
+    } else if (stage == 4) {
+        gp_mark(command, GP_FRAMEGEN, 0, 0, 0, 0);
     } else if (stage == 2) {
         gp_mark(command, GP_PRESENT_COPY, 0, 0, 0, 0);
     } else if (gp_state == 2) {

@@ -235,7 +235,7 @@ class Build:
             c_sources.append(REPO / "ps5/game-api/game_loader.c")
         arch, defs, incs = self.ps5_flags()
         pinned = REPO / "upstream/switch2-recomp-0.2.0"
-        cpp_incs = ["-I", str(REPO / "gfx-bridge/nvn-layout-include"), "-I", str(pinned / "runtime/include"),
+        cpp_incs = ["-I", str(REPO / "gfx-bridge/nvn-layout-include"), "-I", str(REPO / "third_party/mihawkgen/include"), "-I", str(pinned / "runtime/include"),
                     "-I", str(pinned / "runtime/src/gfx/nvn"), "-I", str(pinned / "runtime/src/gfx/nvn/third_party"),
                     "-I", str(pinned / "tools/tiling/include")]
         obj = self.runtime_obj()
@@ -381,6 +381,10 @@ class Build:
             shutil.copy2(c["icon"], out / "sce_sys/icon0.png")
         shutil.copy2(c["vk_libc_prx"], out / "sce_module/libc.prx")
         shutil.copy2(REPO / "upstream/opus-1.6.1/COPYING", out / "opus-license.txt")
+        # 1.3.3: MihawkGen's trained weights for frame generation (live_present.c reads /app0/framegen/network.fgw)
+        (out / "framegen").mkdir()
+        shutil.copy2(REPO / "third_party/mihawkgen/models/network.fgw", out / "framegen/network.fgw")
+        shutil.copy2(REPO / "third_party/mihawkgen/LICENSE.md", out / "framegen/LICENSE.md")
         self.run([str(c["native_tool"]), "self", "--inspect", "--file", str(out / "eboot.bin")], "inspect")
         log(f"runtime title: {out}")
         return out

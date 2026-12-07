@@ -4,6 +4,7 @@
 #include "fsr_shaders.h"
 #include "ps_banner.h"
 #include "port_settings.h"
+#include "framegen_glue.h"
 
 #include <math.h>
 #include <string.h>
@@ -135,6 +136,25 @@ void pokopia_live_present_close(PokopiaLivePresent *live)
     if (!live || !live->present)
         return;
     pokopia_live_present_splash_close(live);
+    if (live->fg_ctx || live->fg_tried) {
+        const VkDevice device = live->present->device;
+        vkQueueWaitIdle(live->present->queue);
+        pokopia_fg_destroy(live->fg_ctx);
+        for (int i = 0; i < 2; ++i) {
+            if (live->fg_hist_views[i])
+                vkDestroyImageView(device, live->fg_hist_views[i], NULL);
+            if (live->fg_hist[i])
+                vkDestroyImage(device, live->fg_hist[i], NULL);
+            if (live->fg_hist_memory[i])
+                vkFreeMemory(device, live->fg_hist_memory[i], NULL);
+        }
+        if (live->fg_out_view)
+            vkDestroyImageView(device, live->fg_out_view, NULL);
+        if (live->fg_out)
+            vkDestroyImage(device, live->fg_out, NULL);
+        if (live->fg_out_memory)
+            vkFreeMemory(device, live->fg_out_memory, NULL);
+    }
     release_conversion(live);
     release_overlay(live);
     release_fps(live);
@@ -360,15 +380,17 @@ VkResult pokopia_live_present_fps_update(PokopiaLivePresent *live, const char *t
     if (!live || !live->present || !text || live->present->frame_open ||
         live->present->fence_pending || live->present->faulted)
         return VK_ERROR_INITIALIZATION_FAILED;
-    if (live->present->extent.width < 2 * OVERLAY_INSET + POKOPIA_FPS_WIDTH ||
+    if (live->present->extent.width < 2 * OVERLAY_INSET + POKOPIA_FPS_WIDE ||
         live->present->extent.height < OVERLAY_INSET + POKOPIA_FPS_HEIGHT)
         return VK_ERROR_FEATURE_NOT_PRESENT;
     VkResult result = live->fps_pixels ? VK_SUCCESS :
-        open_panel(live, POKOPIA_FPS_WIDTH * POKOPIA_FPS_HEIGHT * 4, &live->fps_buffer, &live->fps_memory,
+        open_panel(live, POKOPIA_FPS_WIDE * POKOPIA_FPS_HEIGHT * 4, &live->fps_buffer, &live->fps_memory,
             &live->fps_pixels, &live->fps_coherent);
     if (result == VK_SUCCESS) {
         const char *const lines[1] = {text};
-        pokopia_overlay_panel(live->fps_pixels, POKOPIA_FPS_WIDTH, POKOPIA_FPS_HEIGHT, lines, 1);
+        const uint32_t width = strlen(text) > 9 ? POKOPIA_FPS_WIDE : POKOPIA_FPS_WIDTH;
+        pokopia_overlay_panel(live->fps_pixels, width, POKOPIA_FPS_HEIGHT, lines, 1);
+        live->fps_width = width;
         if (!live->fps_coherent) {
             const VkMappedMemoryRange range = {
                 .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = live->fps_memory,
@@ -1013,6 +1035,8 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
     }
     barrier(command, live->fsr_images[1], general, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, compute,
             VK_ACCESS_SHADER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT);
+    if (!target)
+        return true; /* 1.3.3: frame generation takes the result from fsr_images[1] */
     barrier(command, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
     /* Same size: the blit only swaps channels for the BGRA scanout. */
@@ -1024,6 +1048,134 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
     vkCmdBlitImage(command, live->fsr_images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
     return true;
+}
+
+/* 1.3.3: frame generation's images (the FSR output's format, UNORM views as fsr_images[1] has) and context,
+ * made on first use; a failure leaves it off for the session. */
+static bool fg_prepare(PokopiaLivePresent *live)
+{
+    if (live->fg_ready || live->fg_tried)
+        return live->fg_ready;
+    live->fg_tried = true;
+    PokopiaPresent *present = live->present;
+    const VkFormat format = live->fsr_out_format;
+    const bool mutable_srgb = format != VK_FORMAT_R8G8B8A8_UNORM;
+    const VkImageUsageFlags history = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    for (int i = 0; i < 2; ++i) {
+        if (fsr_image(live, format, history, mutable_srgb, &live->fg_hist[i], &live->fg_hist_memory[i]) != VK_SUCCESS)
+            return false;
+        live->fg_hist_views[i] = fsr_view(present->device, live->fg_hist[i], VK_FORMAT_R8G8B8A8_UNORM);
+        live->fg_hist_layout[i] = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!live->fg_hist_views[i])
+            return false;
+    }
+    if (fsr_image(live, format, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, mutable_srgb,
+                  &live->fg_out, &live->fg_out_memory) != VK_SUCCESS)
+        return false;
+    live->fg_out_view = fsr_view(present->device, live->fg_out, VK_FORMAT_R8G8B8A8_UNORM);
+    if (!live->fg_out_view)
+        return false;
+    FILE *log = fopen("/data/pokopia/ps5-framegen.txt", "a");
+    live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width, present->extent.height,
+                                     3, "/app0/framegen/network.fgw", log);
+    if (!live->fg_ctx)
+        live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width,
+                                         present->extent.height, 3, "/data/pokopia/framegen.fgw", log);
+    if (log)
+        fclose(log);
+    live->fg_ready = live->fg_ctx != NULL;
+    return live->fg_ready;
+}
+
+static void fg_layout(VkCommandBuffer command, PokopiaLivePresent *live, int i, VkImageLayout to,
+                      VkPipelineStageFlags stage, VkAccessFlags access)
+{
+    const VkImageLayout from = live->fg_hist_layout[i];
+    const VkPipelineStageFlags from_stage = from == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ?
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkAccessFlags from_access = from == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ? VK_ACCESS_TRANSFER_WRITE_BIT : 0;
+    barrier(command, live->fg_hist[i], from, to, from_stage, from_access, stage, access);
+    live->fg_hist_layout[i] = to;
+}
+
+static void blit_whole(VkCommandBuffer command, VkImage from, VkImage to, VkExtent2D extent)
+{
+    const VkImageBlit region = {
+        .srcSubresource = color_layer, .dstSubresource = color_layer,
+        .srcOffsets = {{0, 0, 0}, {(int32_t)extent.width, (int32_t)extent.height, 1}},
+        .dstOffsets = {{0, 0, 0}, {(int32_t)extent.width, (int32_t)extent.height, 1}},
+    };
+    vkCmdBlitImage(command, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &region, VK_FILTER_NEAREST);
+}
+
+/* The upscaled frame (fsr_images[1], TRANSFER_SRC) into fg_hist[fg_cur]; with a previous frame kept, the frame
+ * between the two into fg_out, blitted to target. Returns whether target got a generated frame (else the real
+ * one, as without frame generation). */
+static bool fg_record(PokopiaLivePresent *live, VkCommandBuffer command, VkImage target)
+{
+    PokopiaPresent *present = live->present;
+    const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT, compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    const int cur = (int)live->fg_cur, prev = cur ^ 1;
+    live->fg_hist_layout[cur] = VK_IMAGE_LAYOUT_UNDEFINED; /* overwritten whole */
+    fg_layout(command, live, cur, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkImageCopy copy_region = {
+        .srcSubresource = color_layer, .dstSubresource = color_layer,
+        .extent = {present->extent.width, present->extent.height, 1},
+    };
+    vkCmdCopyImage(command, live->fsr_images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, live->fg_hist[cur],
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
+    barrier(command, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    const bool generate = live->fg_have_prev;
+    if (generate) {
+        fg_layout(command, live, cur, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_SHADER_READ_BIT);
+        fg_layout(command, live, prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_SHADER_READ_BIT);
+        barrier(command, live->fg_out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, transfer,
+                VK_ACCESS_TRANSFER_READ_BIT, compute, VK_ACCESS_SHADER_WRITE_BIT);
+        pokopia_gpu_passes_present(command, 4); /* the GPU pass profile's "frame generation" */
+        pokopia_fg_generate(live->fg_ctx, command, present->ring_at, live->fg_hist_views[prev],
+                            live->fg_hist_views[cur], live->fg_out_view, 0.5f);
+        pokopia_gpu_passes_present(command, 2);
+        barrier(command, live->fg_out, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, compute,
+                VK_ACCESS_SHADER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT);
+        blit_whole(command, live->fg_out, target, present->extent);
+    } else {
+        blit_whole(command, live->fsr_images[1], target, present->extent);
+    }
+    live->fg_have_prev = true;
+    return generate;
+}
+
+static void record_panels(PokopiaLivePresent *live, VkCommandBuffer command, VkImage image)
+{
+    PokopiaPresent *present = live->present;
+    if (live->keyboard_visible && live->keyboard_buffer && live->keyboard_width == present->extent.width) {
+        record_panel_at(command, image, live->keyboard_buffer, 0, 0, 0, live->keyboard_width,
+            live->keyboard_top);
+        record_panel_at(command, image, live->keyboard_buffer,
+            (VkDeviceSize)live->keyboard_width * live->keyboard_top * 4, 0,
+            (int32_t)(present->extent.height - live->keyboard_bottom), live->keyboard_width, live->keyboard_bottom);
+    }
+    if (live->menu_visible && live->menu_buffer && live->menu_width <= present->extent.width &&
+        live->menu_height <= present->extent.height)
+        record_panel_at(command, image, live->menu_buffer, 0,
+            (int32_t)(present->extent.width - live->menu_width) / 2,
+            (int32_t)(present->extent.height - live->menu_height) / 2, live->menu_width, live->menu_height);
+    if (live->notice_visible && live->notice_buffer && live->notice_width <= present->extent.width &&
+        live->notice_height * 2 <= present->extent.height)
+        record_panel_at(command, image, live->notice_buffer, 0,
+            (int32_t)(present->extent.width - live->notice_width) / 2,
+            (int32_t)(present->extent.height * 40 / 2160), live->notice_width, live->notice_height);
+    if (live->overlay_ready && !live->overlay_hidden)
+        record_overlay(command, image, live->overlay_buffer);
+    if (live->fps_ready && !live->fps_hidden) {
+        const uint32_t fps_width = live->fps_width ? live->fps_width : POKOPIA_FPS_WIDTH;
+        record_panel(command, image, live->fps_buffer,
+            (int32_t)(present->extent.width - OVERLAY_INSET - fps_width), OVERLAY_INSET,
+            fps_width, POKOPIA_FPS_HEIGHT);
+    }
 }
 
 VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveFrame *frame,
@@ -1097,7 +1249,12 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
     const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
     const VkImageLayout source = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    const bool fsr_done = use_fsr && fsr_record(live, command, frame, crop, target.image);
+    /* 1.3.3: frame generation keeps the upscaled frame and shows the generated one first. */
+    const bool fg = use_fsr && live->fg_wanted && fg_prepare(live);
+    if (!fg)
+        live->fg_have_prev = false;
+    const bool fsr_done = use_fsr && fsr_record(live, command, frame, crop, fg ? VK_NULL_HANDLE : target.image);
+    const bool generated = fg && fsr_done && fg_record(live, command, target.image);
     if (!fsr_done) {
     barrier(command, frame->image, frame->layout, source, frame->stages, frame->access,
         transfer, VK_ACCESS_TRANSFER_READ_BIT);
@@ -1121,32 +1278,10 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
     barrier(command, frame->image, source, frame->layout, transfer, VK_ACCESS_TRANSFER_READ_BIT,
         frame->stages, frame->access);
     }
-    if (live->keyboard_visible && live->keyboard_buffer && live->keyboard_width == present->extent.width) {
-        record_panel_at(command, target.image, live->keyboard_buffer, 0, 0, 0, live->keyboard_width,
-            live->keyboard_top);
-        record_panel_at(command, target.image, live->keyboard_buffer,
-            (VkDeviceSize)live->keyboard_width * live->keyboard_top * 4, 0,
-            (int32_t)(present->extent.height - live->keyboard_bottom), live->keyboard_width, live->keyboard_bottom);
-    }
-    if (live->menu_visible && live->menu_buffer && live->menu_width <= present->extent.width &&
-        live->menu_height <= present->extent.height)
-        record_panel_at(command, target.image, live->menu_buffer, 0,
-            (int32_t)(present->extent.width - live->menu_width) / 2,
-            (int32_t)(present->extent.height - live->menu_height) / 2, live->menu_width, live->menu_height);
-    if (live->notice_visible && live->notice_buffer && live->notice_width <= present->extent.width &&
-        live->notice_height * 2 <= present->extent.height)
-        record_panel_at(command, target.image, live->notice_buffer, 0,
-            (int32_t)(present->extent.width - live->notice_width) / 2,
-            (int32_t)(present->extent.height * 40 / 2160), live->notice_width, live->notice_height);
-    if (live->overlay_ready && !live->overlay_hidden)
-        record_overlay(command, target.image, live->overlay_buffer);
-    if (live->fps_ready && !live->fps_hidden)
-        record_panel(command, target.image, live->fps_buffer,
-            (int32_t)(present->extent.width - OVERLAY_INSET - POKOPIA_FPS_WIDTH), OVERLAY_INSET,
-            POKOPIA_FPS_WIDTH, POKOPIA_FPS_HEIGHT);
+    record_panels(live, command, target.image);
 
     VkResult shot = VK_NOT_READY;
-    if (live->capture) {
+    if (live->capture && !generated) {
         shot = pokopia_game_capture_record(live->capture, live->physical, present, command,
             destination, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, frame->render_serial);
     }
@@ -1160,6 +1295,34 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
         result = pokopia_present_frame(present, command, timeout_ns);
     else
         present->faulted = true;
+    if (generated && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
+        /* 1.3.3: the real frame, one refresh after the generated one (FIFO), from the kept copy. */
+        ++live->fg_generated;
+        PokopiaPresentTarget real;
+        result = begin_present(live, timeout_ns, &real);
+        if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+            const VkCommandBuffer second = live->active_command;
+            const int cur = (int)live->fg_cur;
+            fg_layout(second, live, cur, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, transfer, VK_ACCESS_TRANSFER_READ_BIT);
+            barrier(second, real.image, VK_IMAGE_LAYOUT_UNDEFINED, destination, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+            blit_whole(second, live->fg_hist[cur], real.image, present->extent);
+            record_panels(live, second, real.image);
+            if (live->capture)
+                shot = pokopia_game_capture_record(live->capture, live->physical, present, second,
+                    destination, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, frame->render_serial);
+            if (shot != VK_SUCCESS)
+                barrier(second, real.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+            result = vkEndCommandBuffer(second);
+            if (result == VK_SUCCESS)
+                result = pokopia_present_frame(present, second, timeout_ns);
+            else
+                present->faulted = true;
+        }
+    }
+    if (fg && fsr_done)
+        live->fg_cur ^= 1;
     if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
         live->presented_render_serial = frame->render_serial;
     if (shot == VK_SUCCESS)

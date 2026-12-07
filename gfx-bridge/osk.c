@@ -514,6 +514,9 @@ static void menu_change(PokopiaMenu *menu, int step)
     case POKOPIA_MENU_LINKPLAY:
         v->link_play = !v->link_play;
         break;
+    case POKOPIA_MENU_FRAMEGEN:
+        v->frame_generation = !v->frame_generation;
+        break;
     case POKOPIA_MENU_DLC: /* A or Right: install the .nsp files in the DLC folder */
         if (step > 0) {
             char message[200];
@@ -746,6 +749,8 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return v->anonymous_logs ? "On" : "Off";
     case POKOPIA_MENU_LINKPLAY:
         return v->link_play ? "Internet" : "Off";
+    case POKOPIA_MENU_FRAMEGEN:
+        return v->frame_generation ? "On (120 fps)" : "Off";
     case POKOPIA_MENU_DLC:
         if (!pokopia_dlc_count())
             return "Install";
@@ -876,7 +881,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     }
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
-        "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Upscaler",
+        "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Frame generation",
+        "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Updates", "Close",
     };
     const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;

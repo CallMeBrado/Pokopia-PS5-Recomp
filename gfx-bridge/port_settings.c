@@ -60,6 +60,8 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
         /* "link_play" (1.2.8-1.2.9, hidden, written as 0 everywhere) is ignored: Link Play is on by default now */
         else if (!strcmp(key, "internet_link_play"))
             settings->link_play = value != 0;
+        else if (!strcmp(key, "frame_generation"))
+            settings->frame_generation = value != 0;
     }
     fclose(file);
 }
@@ -84,10 +86,13 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "anonymous_logs = %u\n"
             "# internet_link_play: 1 lets the game's Link Play reach other players over the internet (PS5 and Recompia\n"
             "# on PC) through Recompia's relay, 0 turns it off\n"
-            "internet_link_play = %u\n",
+            "internet_link_play = %u\n"
+            "# frame_generation: 1 shows a generated frame between every two (60 fps as 120 on a 120 Hz display;\n"
+            "# with FSR and the cap at 60 or off), 0 off\n"
+            "frame_generation = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
             settings->upscaler, settings->sharpness, settings->render_height, settings->anonymous_logs,
-            settings->link_play);
+            settings->link_play, settings->frame_generation);
     const bool ok = fclose(file) == 0;
     return ok && rename(temp, path) == 0;
 }

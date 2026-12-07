@@ -14,6 +14,8 @@ enum { POKOPIA_OVERLAY_LINES = 4 };
 enum { POKOPIA_OVERLAY_WIDTH = 420, POKOPIA_OVERLAY_HEIGHT = 8 + POKOPIA_OVERLAY_LINES * 20 };
 /* R75: the one-line frame-rate panel in the top-right corner. */
 enum { POKOPIA_FPS_WIDTH = 128, POKOPIA_FPS_HEIGHT = 30 };
+/* 1.3.3: wide enough for "FPS 59.8  FG 119.6" while frame generation runs. */
+enum { POKOPIA_FPS_WIDE = 300 };
 
 static inline void pokopia_overlay_panel(uint8_t *rgba, unsigned width, unsigned height,
                                          const char *const *lines, unsigned line_count)

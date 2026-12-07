@@ -752,3 +752,76 @@ vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t grou
     }
   pfn(commandBuffer, groupCountX, groupCountY, groupCountZ);
 }
+
+/* 1.3.3: MihawkGen frame generation (third_party/mihawkgen) also calls these. */
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, VkPipelineStageFlagBits pipelineStage, VkQueryPool queryPool, uint32_t query)
+{
+  static PFN_vkCmdWriteTimestamp pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkCmdWriteTimestamp)vkl_resolve("vkCmdWriteTimestamp");
+    if(pfn == NULL)
+      vkl_missing("vkCmdWriteTimestamp");
+    }
+  pfn(commandBuffer, pipelineStage, queryPool, query);
+}
+
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool, const VkAllocationCallbacks* pAllocator)
+{
+  static PFN_vkDestroyDescriptorPool pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkDestroyDescriptorPool)vkl_resolve("vkDestroyDescriptorPool");
+    if(pfn == NULL)
+      vkl_missing("vkDestroyDescriptorPool");
+    }
+  pfn(device, descriptorPool, pAllocator);
+}
+
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkDestroyDescriptorSetLayout(VkDevice device, VkDescriptorSetLayout descriptorSetLayout, const VkAllocationCallbacks* pAllocator)
+{
+  static PFN_vkDestroyDescriptorSetLayout pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkDestroyDescriptorSetLayout)vkl_resolve("vkDestroyDescriptorSetLayout");
+    if(pfn == NULL)
+      vkl_missing("vkDestroyDescriptorSetLayout");
+    }
+  pfn(device, descriptorSetLayout, pAllocator);
+}
+
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkDestroyPipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks* pAllocator)
+{
+  static PFN_vkDestroyPipeline pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkDestroyPipeline)vkl_resolve("vkDestroyPipeline");
+    if(pfn == NULL)
+      vkl_missing("vkDestroyPipeline");
+    }
+  pfn(device, pipeline, pAllocator);
+}
+
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkDestroyPipelineLayout(VkDevice device, VkPipelineLayout pipelineLayout, const VkAllocationCallbacks* pAllocator)
+{
+  static PFN_vkDestroyPipelineLayout pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkDestroyPipelineLayout)vkl_resolve("vkDestroyPipelineLayout");
+    if(pfn == NULL)
+      vkl_missing("vkDestroyPipelineLayout");
+    }
+  pfn(device, pipelineLayout, pAllocator);
+}
+
+__attribute__((weak)) VKAPI_ATTR void VKAPI_CALL
+vkDestroySampler(VkDevice device, VkSampler sampler, const VkAllocationCallbacks* pAllocator)
+{
+  static PFN_vkDestroySampler pfn;
+  if(pfn == NULL) {
+    pfn = (PFN_vkDestroySampler)vkl_resolve("vkDestroySampler");
+    if(pfn == NULL)
+      vkl_missing("vkDestroySampler");
+    }
+  pfn(device, sampler, pAllocator);
+}

@@ -60,6 +60,9 @@ ps5/dist/
 ps5/logs/
 ps5/ctl/*.elf
 !third_party/pokopia-coop/LICENSE
+# MihawkGen frame generation: its trained weights and the upstream commit it was taken from
+!third_party/mihawkgen/models/network.fgw
+!third_party/mihawkgen/UPSTREAM_COMMIT
 !third_party/ftpsrv/LICENSE
 !gfx-bridge/setup_page.html
 !ps5/title/store/pic0.dds

@@ -38,6 +38,7 @@ typedef struct {
     VkDeviceMemory fps_memory;
     void *fps_pixels;
     bool fps_coherent, fps_ready;
+    uint32_t fps_width; /* 1.3.3: POKOPIA_FPS_WIDTH, or POKOPIA_FPS_WIDE for a longer text */
     /* R84: AMD FSR 1 (EASU upscale, then RCAS sharpen; compute) in place of the
      * linear blit to the scanout size. Built on first use; the blit remains the
      * fallback. One descriptor-set pair per frame in flight. */
@@ -92,6 +93,18 @@ typedef struct {
     VkBuffer splash_buffer;
     VkDeviceMemory splash_memory;
     void *splash_pixels;
+    /* 1.3.3: frame generation (MihawkGen, gfx-bridge/framegen_glue.cpp). While fg_wanted (set by the caller each
+     * frame: the setting is on, FSR is in use and the cap is 60 or off), each upscaled frame is kept in fg_hist and
+     * the frame between it and the previous one is generated into fg_out and shown first, one refresh before the
+     * real frame. fg_generated counts generated frames shown. */
+    bool fg_wanted, fg_tried, fg_ready, fg_have_prev;
+    void *fg_ctx;
+    VkImage fg_hist[2], fg_out;
+    VkDeviceMemory fg_hist_memory[2], fg_out_memory;
+    VkImageView fg_hist_views[2], fg_out_view;
+    VkImageLayout fg_hist_layout[2];
+    uint32_t fg_cur;
+    uint64_t fg_generated;
 } PokopiaLivePresent;
 
 /* Start with a zeroed object. Borrow an open native swapchain and a dedicated

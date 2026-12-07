@@ -34,8 +34,10 @@ cpp_sources=(
    gfx-bridge/nvn_guest_layout.cpp horizon/ps4-pcm-stream.cpp horizon/ps4-pcm-native.cpp
    "$PINNED/runtime/src/gfx/nvn/nvn_texture_layout.cpp" "$PINNED/runtime/src/gfx/nvn/nvn_format.cpp"
    "$PINNED/tools/tiling/src/tegra_tiling.cpp"
+   gfx-bridge/framegen_glue.cpp third_party/mihawkgen/src/fg_common.cpp third_party/mihawkgen/src/fg_neural.cpp
+   third_party/mihawkgen/src/fg_splat.cpp third_party/mihawkgen/src/fg_vulkan.cpp
 )
-cpp_incs=(-I "$POKOPIA/gfx-bridge/nvn-layout-include" -I "$PINNED/runtime/include"
+cpp_incs=(-I "$POKOPIA/gfx-bridge/nvn-layout-include" -I "$POKOPIA/third_party/mihawkgen/include" -I "$PINNED/runtime/include"
    -I "$PINNED/runtime/src/gfx/nvn" -I "$PINNED/runtime/src/gfx/nvn/third_party"
    -I "$PINNED/tools/tiling/include")
 

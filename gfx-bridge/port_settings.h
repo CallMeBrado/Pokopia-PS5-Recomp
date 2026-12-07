@@ -26,6 +26,8 @@ typedef struct {
     bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
     bool link_play;      /* Link Play over the internet through Recompia's public relay (gfx-bridge/linkplay.c); on
                           * by default (internet_link_play in the ini; Port settings > Link Play) */
+    bool frame_generation; /* 1.3.3: MihawkGen makes a frame between every two (gfx-bridge/live_present.c): 60 fps
+                            * shown as 120 on a 120 Hz display; with FSR and the cap at 60 or off. Off by default */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;

@@ -4146,6 +4146,9 @@ static OverlayUsage overlay_usage(uint64_t now_ms)
 }
 #endif
 
+/* 1.3.3: frames shown per second with frame generation (real and generated), 0 while it is off. */
+static double pokopia_fg_fps;
+
 static bool refresh_live_overlay(const PokopiaLiveFrame *frame, double fps)
 {
     static uint64_t next_update_ms;
@@ -4168,7 +4171,10 @@ static bool refresh_live_overlay(const PokopiaLiveFrame *frame, double fps)
     if (phase)
         snprintf(timing, sizeof timing, "%s%.29s", reason ? "STOP " : "", phase);
     else if (fps > 0)
-        snprintf(timing, sizeof timing, "%.1f FPS  %.1f MS AVG", fps, 1000.0 / fps);
+        if (pokopia_fg_fps > 0)
+            snprintf(timing, sizeof timing, "%.1f FPS  FG %.1f  %.1f MS", fps, pokopia_fg_fps, 1000.0 / fps);
+        else
+            snprintf(timing, sizeof timing, "%.1f FPS  %.1f MS AVG", fps, 1000.0 / fps);
     else
         snprintf(timing, sizeof timing, "FPS --  -- MS AVG");
 
@@ -4485,7 +4491,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     replay_drain(); /* R77: the frame's queued replay jobs first */
     pokopia_vk_flush_pending(POKOPIA_FLUSH_PRESENT);
     /* Use the same one-second sample for the optional FPS counter and debug panel. */
-    static uint64_t fps_window_ns, fps_frames;
+    static uint64_t fps_window_ns, fps_frames, fg_window_start;
     static double fps;
     static bool fps_disabled, fps_shown;
     const uint64_t now_ns = pokopia_boot_monotonic_ns();
@@ -4497,6 +4503,10 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     const bool sampled = span_ns >= UINT64_C(1000000000);
     if (sampled) {
         fps = (double)fps_frames * 1e9 / (double)span_ns;
+        /* 1.3.3: frames shown with frame generation: the real ones plus those generated in the window. */
+        const uint64_t generated = live_output.fg_generated - fg_window_start;
+        fg_window_start = live_output.fg_generated;
+        pokopia_fg_fps = generated ? (double)(fps_frames + generated) * 1e9 / (double)span_ns : 0.0;
         fps_window_ns = now_ns;
         fps_frames = 0;
 #if defined(__PROSPERO__)
@@ -4507,8 +4517,10 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     pokopia_telemetry_frame();
 #endif
     if (!fps_disabled && (!fps_shown || sampled)) {
-        char text[16];
-        if (fps > 0)
+        char text[32];
+        if (fps > 0 && pokopia_fg_fps > 0)
+            snprintf(text, sizeof text, "FPS %.1f  FG %.1f", fps, pokopia_fg_fps);
+        else if (fps > 0)
             snprintf(text, sizeof text, "FPS %.1f", fps);
         else
             snprintf(text, sizeof text, "FPS --");
@@ -4544,7 +4556,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 1892 / 1600; /* thirteen rows */
+        const uint32_t menu_h = menu_w * 2010 / 1600; /* fourteen rows */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -4595,6 +4607,13 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         }
     }
 #endif
+    /* 1.3.3: frame generation with FSR, the cap at 60 or off, and a display above 100 Hz to show 120. */
+    {
+        const unsigned cap = active_frame_cap();
+        live_output.fg_wanted = pokopia_settings.frame_generation &&
+                                pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && (cap == 60 || cap == 0) &&
+                                pokopia_present_refresh_mhz >= 100000;
+    }
     /* While the launch splash is up, the game's frames are not shown (its lone early frame is black): the splash
      * thread closes the splash once the game draws steadily. */
     VkResult result = live_output.splash_buffer
