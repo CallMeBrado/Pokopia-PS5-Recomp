@@ -78,4 +78,21 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
 /* A notice band (width x height, for the top of the screen), text in ASCII. */
 void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
 
+/* The first-launch setup screen (gfx-bridge/setup_screen.c), drawn full screen. */
+typedef struct {
+    const char *version;
+    bool exefs, romfs, ok;      /* the game files found, and whether they are the right ones */
+    const char *why;            /* what is wrong with them, or "" */
+    const char *address, *code; /* the web page and its code ("" address: no network) */
+    bool connected, uploading;
+    const char *current;        /* the file being received */
+    uint64_t file_done, file_size, batch_done, batch_size;
+    unsigned files_done, files_total;
+    double speed;               /* bytes a second, averaged; 0 while unknown */
+    const char *message;
+    bool confirm_cross;         /* the confirm button is Cross (else Circle) */
+    bool starting;              /* Start was pressed: "Starting..." */
+} PokopiaSetupView;
+void pokopia_setup_draw(const PokopiaSetupView *view, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
+
 #endif

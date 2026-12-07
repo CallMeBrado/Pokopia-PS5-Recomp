@@ -120,6 +120,14 @@ extern const char *pokopia_game_dir;
  * runtime, load it and set pokopia_game and pokopia_game_dir. On failure, logs the
  * reason, shows it as a system notification and returns false. */
 bool pokopia_game_boot(FILE *log);
+/* The first-launch setup screen (gfx-bridge/setup_screen.c) stores the dump here; the game looks here first. */
+#define POKOPIA_SETUP_GAME_ROOT "/data/pokopia/game"
+/* Written when an upload of the game files finishes and removed when one starts: the setup folder is used only
+ * with it, so a cut upload never hides the files in /app0/game. */
+#define POKOPIA_SETUP_GAME_COMPLETE POKOPIA_SETUP_GAME_ROOT "/.complete"
+/* The setup screen's check: exefs and romfs found (in either place), and ok when the exefs is the 2.0.1 build;
+ * why says what is wrong (empty when ok). */
+bool pokopia_game_dump_check(bool *exefs, bool *romfs, char *why, size_t why_size);
 /* Load a game module ELF (ET_DYN) into direct memory, bind its imports to the
  * runtime, run its initializers and set pokopia_game. On failure returns false and
  * writes a one-line reason to `error`. */

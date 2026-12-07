@@ -967,6 +967,108 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     }
 }
 
+/* --- the first-launch setup screen ------------------------------------------------------------------------ */
+
+static void check_mark(const Canvas *c, int cx, int cy, int r, bool ok)
+{
+    const Color green = {38, 166, 91}, red = {200, 70, 50}, white = {255, 255, 255};
+    disc(c, cx, cy, r, ok ? green : red);
+    const int t = r / 7 + 1;
+    if (ok) {
+        stroke(c, cx - r * 45 / 100, cy + r * 2 / 100, cx - r * 12 / 100, cy + r * 36 / 100, t, white);
+        stroke(c, cx - r * 12 / 100, cy + r * 36 / 100, cx + r * 50 / 100, cy - r * 32 / 100, t, white);
+    } else {
+        stroke(c, cx - r * 35 / 100, cy - r * 35 / 100, cx + r * 35 / 100, cy + r * 35 / 100, t, white);
+        stroke(c, cx - r * 35 / 100, cy + r * 35 / 100, cx + r * 35 / 100, cy - r * 35 / 100, t, white);
+    }
+}
+
+static void bar(const Canvas *c, int x, int y, int w, int h, uint64_t done, uint64_t total)
+{
+    const Color track = {214, 219, 233}, fillc = {0, 168, 255};
+    round_rect(c, x, y, w, h, h / 2, track);
+    const int filled = total ? (int)((double)w * (double)(done > total ? total : done) / (double)total) : 0;
+    if (filled > h)
+        round_rect(c, x, y, filled, h, h / 2, fillc);
+}
+
+void pokopia_setup_draw(const PokopiaSetupView *v, uint8_t *pixels, unsigned width, unsigned height, bool bgra)
+{
+    /* Laid out for a 1600 x 900 screen and scaled. */
+    const float s = (float)width / 1600.0f;
+    const Color back = {27, 35, 80}, band = {38, 52, 128}, white = {255, 255, 255}, card = {243, 245, 250},
+                ink = {46, 49, 64}, muted = {107, 113, 132}, soft = {190, 200, 240}, accent = {0, 140, 230},
+                button = {47, 111, 232}, button_off = {154, 165, 196}, good = {31, 143, 78};
+    const Canvas c = {pixels, width, height, bgra};
+    fill(&c, 0, 0, (int)width, (int)height, back);
+    fill(&c, 0, 0, (int)width, (int)(96 * s), band);
+    draw_text(&c, (int)(60 * s), (int)(64 * s), "Pokopia PS5 setup", 0.9f * s, white);
+    char line[220];
+    snprintf(line, sizeof line, "Version %s", v->version ? v->version : "");
+    draw_text(&c, (int)width - (int)(60 * s) - text_width(line, 0.45f * s), (int)(62 * s), line, 0.45f * s, soft);
+
+    const int x = (int)(60 * s), w = (int)width - 2 * x, r = (int)(16 * s);
+    /* card 1: the game files */
+    int y = (int)(130 * s);
+    round_rect(&c, x, y, w, (int)(200 * s), r, card);
+    draw_text(&c, x + (int)(36 * s), y + (int)(56 * s), "Your game files (Pokopia 2.0.1, update 655360)", 0.62f * s, ink);
+    check_mark(&c, x + (int)(60 * s), y + (int)(110 * s), (int)(20 * s), v->exefs);
+    draw_text(&c, x + (int)(96 * s), y + (int)(124 * s), v->exefs ? "exefs found" : "exefs missing", 0.55f * s, ink);
+    check_mark(&c, x + (int)(400 * s), y + (int)(110 * s), (int)(20 * s), v->romfs);
+    draw_text(&c, x + (int)(436 * s), y + (int)(124 * s), v->romfs ? "romfs found" : "romfs missing", 0.55f * s, ink);
+    const char *state = v->ok ? "Ready to play." : (v->why && v->why[0] ? v->why : "Send your game files from a computer (below).");
+    draw_text(&c, x + (int)(36 * s), y + (int)(172 * s), state, 0.5f * s, v->ok ? good : muted);
+
+    /* card 2: the web page */
+    y = (int)(356 * s);
+    round_rect(&c, x, y, w, (int)(330 * s), r, card);
+    draw_text(&c, x + (int)(36 * s), y + (int)(56 * s), "Send them from your computer", 0.62f * s, ink);
+    if (v->address && v->address[0]) {
+        draw_text(&c, x + (int)(36 * s), y + (int)(104 * s), "On a computer on the same network, open:", 0.5f * s, muted);
+        draw_text(&c, x + (int)(36 * s), y + (int)(168 * s), v->address, 0.95f * s, accent);
+        if (v->code && v->code[0]) {
+            snprintf(line, sizeof line, "Code  %s", v->code);
+            draw_text(&c, x + w - (int)(36 * s) - text_width(line, 0.95f * s), y + (int)(168 * s), line, 0.95f * s, ink);
+        }
+    } else {
+        draw_text(&c, x + (int)(36 * s), y + (int)(130 * s), "The PS5 is not connected to a network.", 0.55f * s, muted);
+    }
+    if (v->uploading || (v->batch_size && v->batch_done < v->batch_size && v->connected)) {
+        snprintf(line, sizeof line, "Receiving %s (%u of %u)", v->current ? v->current : "", v->files_done + 1,
+                 v->files_total ? v->files_total : 1);
+        draw_text(&c, x + (int)(36 * s), y + (int)(226 * s), line, 0.48f * s, ink);
+        bar(&c, x + (int)(36 * s), y + (int)(244 * s), w - (int)(72 * s), (int)(16 * s), v->batch_done, v->batch_size);
+        int at = snprintf(line, sizeof line, "%.2f of %.2f GB", (double)v->batch_done / 1073741824.0,
+                          (double)v->batch_size / 1073741824.0);
+        if (v->speed > 1.0 && at > 0 && at < (int)sizeof line) {
+            const double left = v->batch_size > v->batch_done ? (double)(v->batch_size - v->batch_done) / v->speed : 0.0;
+            at += snprintf(line + at, sizeof line - (size_t)at, "    %.1f MB/s", v->speed / 1048576.0);
+            if (at > 0 && at < (int)sizeof line)
+                snprintf(line + at, sizeof line - (size_t)at, left >= 90.0 ? "    about %.0f min left" : "    under 2 min left",
+                         left / 60.0);
+        }
+        draw_text(&c, x + (int)(36 * s), y + (int)(300 * s), line, 0.45f * s, muted);
+    } else {
+        const char *text = v->message && v->message[0] ? v->message
+                         : v->connected ? "A computer is connected."
+                                        : "Waiting for a computer. You can also import a save there.";
+        draw_text(&c, x + (int)(36 * s), y + (int)(240 * s), text, 0.5f * s, v->connected ? good : muted);
+        draw_text(&c, x + (int)(36 * s), y + (int)(296 * s),
+                  "Or copy the exefs and romfs folders by FTP to /data/homebrew/PPSA94011/game", 0.42f * s, muted);
+    }
+
+    /* the button */
+    const int bw = (int)(420 * s), bh = (int)(84 * s), bx = ((int)width - bw) / 2, by = (int)(730 * s);
+    round_rect(&c, bx, by, bw, bh, (int)(18 * s), v->ok ? button : button_off);
+    const char *label = v->starting ? "Restarting..." : "Restart game";
+    draw_text(&c, bx + (bw - text_width(label, 0.72f * s)) / 2, by + bh / 2 + (int)(22 * s), label, 0.72f * s, white);
+    if (v->ok && !v->starting) {
+        const int icon_r = (int)(24 * s), lx = bx + (bw - text_width("Restart game", 0.5f * s)) / 2 - icon_r;
+        button_icon(&c, lx, by + bh + (int)(40 * s), icon_r, v->confirm_cross ? 'x' : 'o');
+        draw_text(&c, lx + icon_r + (int)(14 * s), by + bh + (int)(56 * s), "Restart game", 0.5f * s, soft);
+    }
+}
+
 /* A notice from the maintainer's server (an update is available, or a message), drawn as a band for
  * the top of the screen: the accent bar, "Pokopia PS5" and the text, shrunk to fit. */
 void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsigned height, bool bgra)

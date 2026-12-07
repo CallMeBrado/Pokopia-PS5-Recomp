@@ -60,3 +60,5 @@ ps5/dist/
 ps5/logs/
 ps5/ctl/*.elf
 !third_party/pokopia-coop/LICENSE
+!third_party/ftpsrv/LICENSE
+!gfx-bridge/setup_page.html

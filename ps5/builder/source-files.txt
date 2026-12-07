@@ -28,6 +28,7 @@ gfx-bridge/live_present.c
 gfx-bridge/live_present.h
 gfx-bridge/live_texture_upload.c
 gfx-bridge/live_texture_upload.h
+gfx-bridge/make-setup-page.py
 gfx-bridge/nvn-layout-include/volk.h
 gfx-bridge/nvn_front.c
 gfx-bridge/nvn_front.h
@@ -49,6 +50,12 @@ gfx-bridge/ps_button_glyphs.h
 gfx-bridge/ps_title_glyphs.h
 gfx-bridge/romfs.c
 gfx-bridge/romfs.h
+gfx-bridge/setup_page.html
+gfx-bridge/setup_page.inc
+gfx-bridge/setup_screen.c
+gfx-bridge/setup_screen.h
+gfx-bridge/setup_web.c
+gfx-bridge/setup_web.h
 gfx-bridge/shader_cache.c
 gfx-bridge/shader_cache.h
 gfx-bridge/telemetry.c
@@ -174,3 +181,10 @@ third_party/pokopia-coop/coop_plat.c
 third_party/pokopia-coop/coop_vnet.c
 third_party/pokopia-coop/coop_xlist.c
 toolchain/main.c
+third_party/ftpsrv/LICENSE
+third_party/ftpsrv/README.md
+third_party/ftpsrv/ftpsrv_elf.inc
+ps5/relaunch/main.c
+ps5/relaunch/Makefile
+ps5/relaunch/make-inc.py
+ps5/relaunch/relaunch_elf.inc

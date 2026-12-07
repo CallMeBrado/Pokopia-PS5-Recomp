@@ -118,6 +118,8 @@ VkResult pokopia_live_present_keyboard_flush(PokopiaLivePresent *live);
 VkResult pokopia_live_present_menu_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
     uint8_t **pixels, bool *bgra);
 VkResult pokopia_live_present_menu_flush(PokopiaLivePresent *live);
+/* The setup screen, before any game frame: the menu panel alone on a cleared frame. */
+VkResult pokopia_live_present_show_menu(PokopiaLivePresent *live, uint64_t timeout_ns);
 /* The notice band's pixels, as the menu's (sized once). */
 VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
     uint8_t **pixels, bool *bgra);

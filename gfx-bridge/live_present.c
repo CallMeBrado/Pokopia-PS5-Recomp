@@ -508,6 +508,36 @@ VkResult pokopia_live_present_show_overlay(PokopiaLivePresent *live, uint64_t ti
     return result;
 }
 
+/* The setup screen (no game running): the menu panel alone, centred on a cleared frame. */
+VkResult pokopia_live_present_show_menu(PokopiaLivePresent *live, uint64_t timeout_ns)
+{
+    if (!live || !live->menu_buffer || live->present->frame_open || live->present->fence_pending ||
+        live->present->faulted || live->menu_width > live->present->extent.width ||
+        live->menu_height > live->present->extent.height)
+        return VK_NOT_READY;
+    PokopiaPresentTarget target;
+    VkResult result = begin_present(live, timeout_ns, &target);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+        return result;
+    const VkCommandBuffer command = live->active_command;
+    const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkImageLayout destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkClearColorValue background = {.float32 = {0.02f, 0.03f, 0.10f, 1.0f}};
+    barrier(command, target.image, VK_IMAGE_LAYOUT_UNDEFINED, destination,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdClearColorImage(command, target.image, destination, &background, 1, &color_range);
+    record_panel_at(command, target.image, live->menu_buffer, 0,
+        (int32_t)(live->present->extent.width - live->menu_width) / 2,
+        (int32_t)(live->present->extent.height - live->menu_height) / 2, live->menu_width, live->menu_height);
+    barrier(command, target.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+    result = vkEndCommandBuffer(command);
+    if (result == VK_SUCCESS)
+        return pokopia_present_frame(live->present, command, timeout_ns);
+    live->present->faulted = true;
+    return result;
+}
+
 static void copy(VkCommandBuffer command, VkImage source, VkOffset2D offset, VkImage destination,
     VkExtent2D extent)
 {

@@ -749,12 +749,18 @@ done:
 static const char *find_dump_folder(const char *sub, const char *marker)
 {
     static const char *const prefixes[] = { "", "655360/", "updates/655360/" };
+    /* The setup screen's folder first, then the one RecompStore and FTP use. */
+    static const char *const roots[] = { POKOPIA_SETUP_GAME_ROOT, POKOPIA_GAME_PACKAGE_ROOT };
     char path[600];
-    for (size_t i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i) {
-        snprintf(path, sizeof path, "%s/%s%s/%s", POKOPIA_GAME_PACKAGE_ROOT, prefixes[i], sub, marker);
-        if (access(path, R_OK) == 0) {
-            path[strlen(path) - strlen(marker) - 1] = '\0';
-            return strdup(path);
+    for (size_t r = 0; r < sizeof roots / sizeof roots[0]; ++r) {
+        if (r == 0 && access(POKOPIA_SETUP_GAME_COMPLETE, R_OK) != 0)
+            continue; /* an upload there is not finished */
+        for (size_t i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i) {
+            snprintf(path, sizeof path, "%s/%s%s/%s", roots[r], prefixes[i], sub, marker);
+            if (access(path, R_OK) == 0) {
+                path[strlen(path) - strlen(marker) - 1] = '\0';
+                return strdup(path);
+            }
         }
     }
     /* One folder deeper: a dump copied in under its own name (game/<name>/updates/655360). */
@@ -775,6 +781,21 @@ static const char *find_dump_folder(const char *sub, const char *marker)
         closedir(root);
     }
     return found;
+}
+
+bool pokopia_game_dump_check(bool *exefs_found, bool *romfs_found, char *why, size_t why_size)
+{
+    const char *exefs = find_dump_folder("exefs", "main");
+    const char *romfs = find_dump_folder("romfs", "LI_C0_R.IDX");
+    *exefs_found = exefs != NULL;
+    *romfs_found = romfs != NULL;
+    why[0] = '\0';
+    bool ok = exefs && romfs && exefs_verify(exefs, why, why_size);
+    if (exefs && romfs && ok)
+        why[0] = '\0';
+    free((void *)exefs);
+    free((void *)romfs);
+    return ok;
 }
 
 /* --- choosing the package at boot ------------------------------------------- */

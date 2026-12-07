@@ -1,0 +1,127 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<title>Pokopia PS5 setup</title><style>
+body{font-family:system-ui,Segoe UI,sans-serif;background:#1b2350;color:#eef;margin:0}
+main{max-width:760px;margin:0 auto;padding:28px 20px}h1{font-size:26px;margin:0 0 4px}
+.sub{color:#b8c2ee;margin:0 0 22px}.card{background:#f3f5fa;color:#2e3140;border-radius:16px;padding:20px 22px;margin:0 0 18px}
+.card h2{margin:0 0 6px;font-size:19px}.card p{margin:6px 0;line-height:1.45}
+button,label.btn{background:#2f6fe8;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-size:15px;cursor:pointer;display:inline-block;margin:2px}
+button:disabled{background:#9aa5c4;cursor:default}input[type=text]{font-size:22px;padding:8px 12px;width:110px;border-radius:10px;border:1px solid #b5bbd0;letter-spacing:4px}
+.bar{height:12px;background:#d6dbe9;border-radius:6px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:#00a8ff;width:0}
+.ok{color:#1f8f4e;font-weight:600}.no{color:#b3401f;font-weight:600}.muted{color:#6b7184;font-size:13px}
+.drop{border:2px dashed #9aa5c4;border-radius:12px;padding:18px;text-align:center;margin:10px 0}.drop.on{border-color:#2f6fe8;background:#e6eeff}
+code{background:#e3e7f2;padding:1px 6px;border-radius:5px}</style></head><body><main>
+<h1>Pokopia PS5 setup</h1><p class=sub>Send your game files, DLC and saves to the PS5 from this computer.</p>
+<div id=app>
+<div class=card><h2>Game files</h2><p id=gamestate>Checking...</p>
+<p>Choose your Pokopia 2.0.1 dump: a <code>.nup</code> package, or the <code>exefs</code> and <code>romfs</code> folders (or the folder
+holding them: <code>updates/655360</code>, or the whole dump). Only <code>exefs</code> and <code>romfs</code> are sent.</p>
+<div class=drop id=gamedrop>Drop a <code>.nup</code> or a folder here, or<br>
+<label class=btn>choose a .nup<input type=file id=nuppick accept=.nup hidden></label>
+<label class=btn>choose a folder<input type=file id=gamepick webkitdirectory multiple hidden></label></div></div>
+<div class=card><h2>DLC</h2><p>The Expansion Pass: your own decrypted <code>.nsp</code>. It is installed as soon as it arrives; start the game
+again to use it.</p>
+<div class=drop id=dlcdrop>Drop the <code>.nsp</code> here, or <label class=btn>choose an .nsp<input type=file id=dlcpick accept=.nsp multiple hidden></label></div>
+<p id=dlcstate class=muted></p></div>
+<div class=card><h2>Save</h2><p>Import a save: choose the folder that holds <code>G00</code>, <code>S00</code> and <code>B00</code>.
+The save on the PS5 is backed up first, to <code>/data/pokopia/save-backups</code>.</p>
+<div class=drop id=savedrop>Drop the save folder here, or <label class=btn>choose a folder<input type=file id=savepick webkitdirectory multiple hidden></label></div>
+<p id=savestate class=muted></p></div>
+<div class=card id=progress hidden><h2 id=ptitle>Sending</h2><p id=pfile class=muted></p><div class=bar><i id=pbar></i></div>
+<p id=ptotal class=muted></p><div class=bar><i id=tbar></i></div></div>
+<p class=muted>Keep this page open until it says it is done. You can send the same files again: files the PS5 already has are skipped.</p>
+</div></main><script>
+let busy=false;const $=i=>document.getElementById(i);
+function gb(n){return (n/1073741824).toFixed(2)+' GB'}
+async function api(p,o={}){return fetch(p,o)}
+async function status(){try{const s=await (await api('/api/status')).json();
+$('gamestate').innerHTML=s.ok?'<span class=ok>Your game files are ready.</span> Press Restart game on the TV: the game closes and opens again with them.':
+('exefs: '+(s.exefs?'<span class=ok>found</span>':'<span class=no>missing</span>')+' &nbsp; romfs: '+(s.romfs?'<span class=ok>found</span>':'<span class=no>missing</span>')+(s.why?'<br><span class=muted>'+s.why+'</span>':''));}catch(e){}}
+setInterval(()=>{if(!busy)status()},3000);status();
+
+/* jobs: [blob, PS5 path]; three files travel at once */
+async function upload(jobs,kind,title){
+if(busy){alert('Wait for the current upload to finish.');return false}busy=true;
+try{const total=jobs.reduce((a,j)=>a+j[0].size,0),bid=Math.random().toString(36).slice(2,12);let done=0,next=0,finished=0;const loaded=new Map();
+$('progress').hidden=false;$('ptitle').textContent=title;$('pbar').style.width='0';
+let rate=0,lastBytes=0,lastTime=performance.now();
+const show=()=>{let now=done;for(const v of loaded.values())now+=v;const t=performance.now();
+if(t-lastTime>=1000){const sample=(now-lastBytes)*1000/(t-lastTime);if(sample>=0)rate=rate?rate*0.7+sample*0.3:sample;lastBytes=now;lastTime=t}
+$('tbar').style.width=(100*now/Math.max(1,total))+'%';$('pbar').style.width=(100*finished/Math.max(1,jobs.length))+'%';
+$('pfile').textContent=finished+' of '+jobs.length+' files'+(loaded.size?' \u00b7 sending '+[...loaded.keys()].map(k=>jobs[k][1].split('/').pop()).join(', '):'');
+let text=gb(now)+' of '+gb(total);if(rate>1){const left=(total-now)/rate;
+text+=' \u00b7 '+(rate/1048576).toFixed(1)+' MB/s \u00b7 '+(left>=90?'about '+Math.round(left/60)+' min left':'under 2 min left')}
+$('ptotal').textContent=text};
+const q=(i,t)=>'kind='+kind+'&path='+encodeURIComponent(t)+'&bid='+bid+'&count='+jobs.length+'&batch='+total+'&index='+(i+1);
+async function one(i){const [f,t]=jobs[i];
+const have=await (await api('/api/have?'+q(i,t)+'&size='+f.size)).json();
+if(!have.have){loaded.set(i,0);await new Promise((ok,bad)=>{const x=new XMLHttpRequest();x.open('PUT','/api/upload?'+q(i,t));
+x.upload.onprogress=e=>{loaded.set(i,e.loaded);show()};
+x.onload=()=>x.status==200?ok():bad(x.responseText);x.onerror=()=>bad('The connection to the PS5 was lost.');x.send(f)});loaded.delete(i)}
+done+=f.size;finished++;lastBytes=have.have?lastBytes+f.size:lastBytes;show()}
+async function worker(){while(next<jobs.length){const i=next++;await one(i)}}
+await Promise.all([worker(),worker(),worker()]);
+$('pbar').style.width='100%';return true}
+catch(e){alert('Stopped: '+(e||'the PS5 did not answer')+'\nSend the same files again to finish: what arrived is kept.');return false}finally{busy=false}}
+
+/* folders: the part from exefs/ or romfs/ (game), or from G00/ S00/ B00/ (save) */
+function target(rel,kind){const parts=rel.split('/');for(let i=0;i<parts.length;i++){const p=parts[i].toLowerCase();
+if(kind=='game'&&(p=='exefs'||p=='romfs'))return [p].concat(parts.slice(i+1)).join('/');
+if(kind=='save'&&(p=='g00'||p=='s00'||p=='b00'))return [parts[i].toUpperCase()].concat(parts.slice(i+1)).join('/');}return null}
+async function sendFolder(list,kind){const jobs=[];for(const f of list){const t=target(f.webkitRelativePath||f._rel||f.name,kind);
+if(t&&t.split('/').length>1&&!t.endsWith('/'))jobs.push([f,t])}
+if(!jobs.length){alert(kind=='game'?'No exefs or romfs folder in what you picked.':'No G00, S00 or B00 folder in what you picked.');return}
+if(!await upload(jobs,kind,kind=='game'?'Sending game files':'Sending save'))return;
+if(kind=='game')await api('/api/game/done',{method:'POST'});
+if(kind=='save'){const r=await (await api('/api/save/apply',{method:'POST'})).json();$('savestate').textContent=r.message;$('ptitle').textContent=r.ok?'Save imported':'Save not imported'}
+else{$('ptitle').textContent='Done';status()}}
+
+/* .nup (https://github.com/a55uka/nup, format 1): read here, only the exefs and romfs files inside are sent */
+async function readAt(file,off,len){return new DataView(await file.slice(off,off+len).arrayBuffer())}
+async function sendNup(file){try{
+const h=await readAt(file,0,0x80);const u64=(v,o)=>Number(v.getBigUint64(o,true));
+if(String.fromCharCode(h.getUint8(0),h.getUint8(1),h.getUint8(2))!='NUP'||h.getUint8(3)!=1)throw 'This is not a .nup package.';
+const tocOff=u64(h,8),tocSize=u64(h,0x10),blob=u64(h,0x38),fsize=u64(h,0x40),pkgs=h.getUint32(0x48,true);
+if(fsize!=file.size)throw 'The .nup file is incomplete (its size does not match its header).';
+if(tocSize>(1<<30)||tocOff+tocSize>blob)throw 'The .nup file is damaged.';
+const t=await readAt(file,tocOff,tocSize);const dec=new TextDecoder();
+if(dec.decode(new Uint8Array(t.buffer,0,4))!='TOC\u0001')throw 'The .nup table of contents is invalid.';
+const dirs=u64(t,8),files=u64(t,0x10),pool=u64(t,0x18);
+const pkgAt=0x30,dirAt=pkgAt+0x40*pkgs,fileAt=dirAt+0x18*dirs,childAt=fileAt+0x50*files;
+const name=(o,l)=>dec.decode(new Uint8Array(t.buffer,pool+o,l));
+const D=[],F=[];for(let i=0;i<dirs;i++){const p=dirAt+0x18*i;D.push({n:name(t.getUint32(p,true),t.getUint32(p+4,true)),c0:t.getUint32(p+8,true),cn:t.getUint32(p+12,true)})}
+for(let i=0;i<files;i++){const p=fileAt+0x50*i;F.push({n:name(t.getUint32(p,true),t.getUint32(p+4,true)),size:u64(t,p+8),off:u64(t,p+0x10),stored:u64(t,p+0x18),codec:t.getUint8(p+0x40)})}
+const P=[];for(let i=0;i<pkgs;i++){const p=pkgAt+0x40*i;P.push({exefs:t.getUint32(p+0xC,true),romfs:t.getUint32(p+0x10,true),version:t.getUint32(p+0x14,true),kind:t.getUint8(p+0x18),standalone:t.getUint8(p+0x19)&1})}
+const NO=0xFFFFFFFF;
+function walk(d,prefix,out,depth){if(depth>64)throw 'The .nup folder tree is too deep.';const dir=D[d];for(let s=dir.c0;s<dir.c0+dir.cn;s++){const id=t.getUint32(childAt+4*s,true);
+if(id<dirs)walk(id,prefix+D[id].n+'/',out,depth+1);else{const f=F[id-dirs];if(!f)throw 'The .nup is damaged.';out.set(prefix+f.n,f)}}}
+const progs=P.filter(p=>(p.kind==0||p.kind==1)&&p.exefs!=NO).sort((a,b)=>b.version-a.version);
+if(!progs.length)throw 'This .nup holds no game.';const g=progs[0];
+const exefs=new Map(),romfs=new Map();walk(g.exefs,'',exefs,0);
+const base=P.find(p=>p.kind==0&&p.romfs!=NO);
+if(g.kind==1&&!g.standalone&&base)walk(base.romfs,'',romfs,0);   /* the base underneath, the update's files win */
+if(g.romfs!=NO)walk(g.romfs,'',romfs,0);
+if(!romfs.size)throw 'This .nup has no RomFS for the game.';
+const jobs=[];for(const [m,prefix] of [[exefs,'exefs/'],[romfs,'romfs/']])for(const [rel,f] of m){
+if(f.codec!=0)throw 'This .nup is compressed, which the PS5 cannot unpack yet. Repack it without compression, or send the exefs and romfs folders.';
+if(f.size&&(f.off+f.size>file.size))throw 'The .nup file is damaged ('+rel+' runs past its end).';jobs.push([file.slice(f.off,f.off+f.size),prefix+rel])}
+$('progress').hidden=false;
+if(!await upload(jobs,'game','Sending game files from '+file.name))return;await api('/api/game/done',{method:'POST'});$('ptitle').textContent='Done';status()}
+catch(e){if(e)alert(e)}}
+
+async function sendDlc(list){const jobs=[];for(const f of list){if(/\.nsp$/i.test(f.name))jobs.push([f,f.name.replace(/[^A-Za-z0-9 ._\[\]()-]/g,'_')])}
+if(!jobs.length){alert('Choose your DLC .nsp file.');return}
+if(!await upload(jobs,'dlc','Sending DLC'))return;
+const r=await (await api('/api/dlc/install',{method:'POST'})).json();$('dlcstate').textContent=r.message;$('ptitle').textContent=r.ok?'DLC installed':'DLC not installed'}
+
+$('gamepick').onchange=e=>sendFolder(e.target.files,'game');$('savepick').onchange=e=>sendFolder(e.target.files,'save');
+$('nuppick').onchange=e=>e.target.files[0]&&sendNup(e.target.files[0]);$('dlcpick').onchange=e=>sendDlc(e.target.files);
+/* drag and drop: folders, a .nup, .nsp files */
+async function walkEntry(entry,path,out){if(entry.isFile){await new Promise(r=>entry.file(f=>{f._rel=path+f.name;out.push(f);r()},r))}
+else if(entry.isDirectory){const rd=entry.createReader();let all=[];for(;;){const b=await new Promise(r=>rd.readEntries(r,()=>r([])));if(!b.length)break;all=all.concat(b)}
+for(const e of all)await walkEntry(e,path+entry.name+'/',out)}}
+for(const [id,kind] of [['gamedrop','game'],['savedrop','save'],['dlcdrop','dlc']]){const d=$(id);d.ondragover=e=>{e.preventDefault();d.classList.add('on')};
+d.ondragleave=()=>d.classList.remove('on');d.ondrop=async e=>{e.preventDefault();d.classList.remove('on');
+const plain=[...e.dataTransfer.files];if(kind=='dlc')return sendDlc(plain);
+const nup=plain.find(f=>/\.nup$/i.test(f.name));if(kind=='game'&&nup)return sendNup(nup);
+const out=[];for(const it of e.dataTransfer.items){const en=it.webkitGetAsEntry&&it.webkitGetAsEntry();if(en)await walkEntry(en,'',out)}sendFolder(out,kind)}}
+</script></body></html>

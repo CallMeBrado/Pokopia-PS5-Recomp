@@ -11,6 +11,7 @@ int pokopia_guest_probe(FILE *log);
 #endif
 #ifdef POKOPIA_GAME_MODULE
 #include "../ps5/game-api/pokopia_game_api.h"
+#include "../gfx-bridge/setup_screen.h"
 #endif
 #ifdef __PROSPERO__
 #include "../gfx-bridge/telemetry.h"
@@ -87,11 +88,18 @@ int main(void)
 #ifdef POKOPIA_GAME_MODULE
     /* Split title: the game comes from the player's game package in /app0/game.
      * Without a usable one, say why and stay open (no silent exit). */
+    /* debug/setup.req (made by hand, removed here): the setup screen even with the game files in place. */
+    if (remove("/data/pokopia/debug/setup.req") == 0)
+        pokopia_setup_run(log);
     if (!pokopia_game_boot(log)) {
-        if (log != NULL)
-            fclose(log);
-        for (;;)
-            sceKernelUsleep(1000000);
+        /* The first-launch setup screen: send the game files (or a save) from a computer, then start. */
+        const bool ready = pokopia_setup_run(log) && pokopia_game_boot(log);
+        if (!ready) {
+            if (log != NULL)
+                fclose(log);
+            for (;;)
+                sceKernelUsleep(1000000);
+        }
     }
 #endif
 #ifdef POKOPIA_GUEST_PROBE
