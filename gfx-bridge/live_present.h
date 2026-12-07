@@ -88,6 +88,10 @@ typedef struct {
     VkDescriptorSet banner_set;
     float banner_alpha;
     int32_t banner_x, banner_y;
+    /* The launch splash (gfx-bridge/splash.c): a whole-display panel, kept until the game's first frame. */
+    VkBuffer splash_buffer;
+    VkDeviceMemory splash_memory;
+    void *splash_pixels;
 } PokopiaLivePresent;
 
 /* Start with a zeroed object. Borrow an open native swapchain and a dedicated
@@ -119,6 +123,11 @@ VkResult pokopia_live_present_menu_pixels(PokopiaLivePresent *live, uint32_t wid
     uint8_t **pixels, bool *bgra);
 VkResult pokopia_live_present_menu_flush(PokopiaLivePresent *live);
 /* The setup screen, before any game frame: the menu panel alone on a cleared frame. */
+/* The launch splash: an RGBA picture (width x height) scaled to the whole display into a panel of its own; then
+ * presented as often as wanted (the TV may not show the first frames), and closed once the game draws. */
+VkResult pokopia_live_present_splash_open(PokopiaLivePresent *live, const uint8_t *rgba, uint32_t width, uint32_t height);
+VkResult pokopia_live_present_splash_show(PokopiaLivePresent *live, uint64_t timeout_ns);
+void pokopia_live_present_splash_close(PokopiaLivePresent *live);
 VkResult pokopia_live_present_show_menu(PokopiaLivePresent *live, uint64_t timeout_ns);
 /* The notice band's pixels, as the menu's (sized once). */
 VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,

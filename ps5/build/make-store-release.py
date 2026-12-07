@@ -35,8 +35,10 @@ REPO = Path(__file__).resolve().parents[2]
 TITLE_ID = "PPSA94011"
 
 # The only files a store release may contain (paths inside PPSA94011/).
-ALLOWED = {"eboot.bin", "sce_sys/param.json", "sce_sys/icon0.png", "sce_module/libc.prx", "opus-license.txt",
-           "LICENSE.txt", "README.txt"}
+ALLOWED = {"eboot.bin", "sce_sys/param.json", "sce_sys/icon0.png", "sce_sys/pic0.dds", "sce_sys/pic1.dds",
+           "sce_module/libc.prx", "opus-license.txt", "LICENSE.txt", "README.txt"}
+# The launch backdrop the PS5 fades in while the title starts (ps5/title/store/make-backdrop.py), as pic0 and pic1.
+BACKDROP = REPO / "ps5/title/store/pic0.dds"
 ALLOWED_DIRS = {"game"}  # created empty: the store's folder setup fills it with the player's package
 # Produced from a dump; must never be in the staged sources or the release.
 GAME_DERIVED = ["cpu-probe/generated", "loader-probe/generated", "gfx-bridge/generated", "gfx-bridge/sdk-graphics.inc",
@@ -200,6 +202,9 @@ def main():
                 "--only", "store-runtime"], env)
 
     title = work / "out" / TITLE_ID
+    if BACKDROP.is_file():
+        for name in ("pic0.dds", "pic1.dds"):
+            shutil.copyfile(BACKDROP, title / "sce_sys" / name)
     guard(src, work / "build", title)
     out.mkdir(parents=True, exist_ok=True)
     archive = out / f"{TITLE_ID}.zip"

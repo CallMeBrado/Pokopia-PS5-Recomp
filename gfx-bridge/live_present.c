@@ -134,6 +134,7 @@ void pokopia_live_present_close(PokopiaLivePresent *live)
 {
     if (!live || !live->present)
         return;
+    pokopia_live_present_splash_close(live);
     release_conversion(live);
     release_overlay(live);
     release_fps(live);
@@ -536,6 +537,96 @@ VkResult pokopia_live_present_show_menu(PokopiaLivePresent *live, uint64_t timeo
         return pokopia_present_frame(live->present, command, timeout_ns);
     live->present->faulted = true;
     return result;
+}
+
+/* The launch splash (gfx-bridge/splash.c): an RGBA picture scaled (bilinear) to the whole display, in a panel of
+ * its own until splash_close. */
+VkResult pokopia_live_present_splash_open(PokopiaLivePresent *live, const uint8_t *rgba, uint32_t width, uint32_t height)
+{
+    if (!live || !live->present || !rgba || !width || !height || live->splash_buffer)
+        return VK_NOT_READY;
+    const uint32_t ow = live->present->extent.width, oh = live->present->extent.height;
+    if (!ow || !oh)
+        return VK_NOT_READY;
+    bool coherent = false;
+    VkResult result = open_panel(live, (VkDeviceSize)ow * oh * 4, &live->splash_buffer, &live->splash_memory,
+        &live->splash_pixels, &coherent);
+    if (result != VK_SUCCESS) {
+        pokopia_live_present_splash_close(live);
+        return result;
+    }
+    uint8_t *pixels = live->splash_pixels;
+    const bool bgra = live->present->format == VK_FORMAT_B8G8R8A8_UNORM || live->present->format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (uint32_t y = 0; y < oh; ++y) {
+        const float fy = ((float)y + 0.5f) * (float)height / (float)oh - 0.5f;
+        const int y0 = fy < 0.0f ? 0 : (int)fy, y1 = y0 + 1 < (int)height ? y0 + 1 : y0;
+        const float ty = fy < 0.0f ? 0.0f : fy - (float)y0;
+        uint8_t *row = pixels + (size_t)y * ow * 4;
+        for (uint32_t x = 0; x < ow; ++x) {
+            const float fx = ((float)x + 0.5f) * (float)width / (float)ow - 0.5f;
+            const int x0 = fx < 0.0f ? 0 : (int)fx, x1 = x0 + 1 < (int)width ? x0 + 1 : x0;
+            const float tx = fx < 0.0f ? 0.0f : fx - (float)x0;
+            const uint8_t *a = rgba + ((size_t)y0 * width + x0) * 4, *b = rgba + ((size_t)y0 * width + x1) * 4;
+            const uint8_t *c = rgba + ((size_t)y1 * width + x0) * 4, *d = rgba + ((size_t)y1 * width + x1) * 4;
+            uint8_t out[3];
+            for (int k = 0; k < 3; ++k) {
+                const float top = a[k] + (b[k] - a[k]) * tx, bottom = c[k] + (d[k] - c[k]) * tx;
+                out[k] = (uint8_t)(top + (bottom - top) * ty + 0.5f);
+            }
+            row[x * 4 + 0] = bgra ? out[2] : out[0];
+            row[x * 4 + 1] = out[1];
+            row[x * 4 + 2] = bgra ? out[0] : out[2];
+            row[x * 4 + 3] = 255;
+        }
+    }
+    if (!coherent) {
+        const VkMappedMemoryRange range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = live->splash_memory, .size = VK_WHOLE_SIZE,
+        };
+        vkFlushMappedMemoryRanges(live->present->device, 1, &range);
+    }
+    return VK_SUCCESS;
+}
+
+VkResult pokopia_live_present_splash_show(PokopiaLivePresent *live, uint64_t timeout_ns)
+{
+    if (!live || !live->present || !live->splash_buffer || live->present->frame_open || live->present->fence_pending ||
+        live->present->faulted)
+        return VK_NOT_READY;
+    const uint32_t ow = live->present->extent.width, oh = live->present->extent.height;
+    PokopiaPresentTarget target;
+    VkResult result = begin_present(live, timeout_ns, &target);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+        return result;
+    const VkCommandBuffer command = live->active_command;
+    const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkImageLayout destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier(command, target.image, VK_IMAGE_LAYOUT_UNDEFINED, destination,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    record_panel_at(command, target.image, live->splash_buffer, 0, 0, 0, ow, oh);
+    barrier(command, target.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+    result = vkEndCommandBuffer(command);
+    if (result == VK_SUCCESS)
+        return pokopia_present_frame(live->present, command, timeout_ns);
+    live->present->faulted = true;
+    return result;
+}
+
+void pokopia_live_present_splash_close(PokopiaLivePresent *live)
+{
+    if (!live || !live->present || (!live->splash_buffer && !live->splash_memory))
+        return;
+    vkQueueWaitIdle(live->present->queue); /* nothing still copies from the panel */
+    if (live->splash_pixels)
+        vkUnmapMemory(live->present->device, live->splash_memory);
+    if (live->splash_buffer)
+        vkDestroyBuffer(live->present->device, live->splash_buffer, NULL);
+    if (live->splash_memory)
+        pokopia_vk_ledger_free(vkFreeMemory, live->present->device, live->splash_memory);
+    live->splash_pixels = NULL;
+    live->splash_buffer = VK_NULL_HANDLE;
+    live->splash_memory = VK_NULL_HANDLE;
 }
 
 static void copy(VkCommandBuffer command, VkImage source, VkOffset2D offset, VkImage destination,

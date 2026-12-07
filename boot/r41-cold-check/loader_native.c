@@ -63,6 +63,7 @@
 #include "../../horizon/ldn.h"
 #include "../../horizon/ngc.h"
 #include "../../gfx-bridge/linkplay.h"
+#include "../../gfx-bridge/splash.h"
 #include "../../gfx-bridge/dlc.h"
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
@@ -4133,6 +4134,44 @@ static bool refresh_live_overlay(const PokopiaLiveFrame *frame, double fps)
     return true;
 }
 
+static void gfx_lock(void);
+static void *splash_main(void *unused)
+{
+    (void)unused;
+    unsigned shown = 0;
+    uint64_t seen = atomic_load_explicit(&timeline_presents, memory_order_relaxed);
+    for (unsigned tick = 0;; ++tick) {
+        const struct timespec wait = {0, 200000000};
+        nanosleep(&wait, NULL);
+        gfx_lock();
+        /* The game draws one frame early on (black, ~4 s) and then nothing until ~15 s: the splash goes once the game
+         * draws steadily, 3 frames or more in a tick (or after 2 minutes); a lone frame is drawn over again. */
+        const uint64_t now = atomic_load_explicit(&timeline_presents, memory_order_relaxed);
+        const bool steady = now - seen >= 3;
+        seen = now;
+        if (steady || tick >= 600) {
+            pokopia_live_present_splash_close(&live_output);
+            gfx_unlock();
+            int hidden = 0;
+#if defined(__PROSPERO__)
+            /* The PS5's own launch screen (sce_sys/pic0.dds, faded in by the system) stays up until the app dismisses
+             * it, as RecompStore does once it draws (store_main.cpp). */
+            extern int sceSystemServiceHideSplashScreen(void);
+            hidden = sceSystemServiceHideSplashScreen();
+#endif
+            fprintf(probe_log, "Launch splash closed after %u more frames; system launch screen dismissed (%#x)\n",
+                    shown, (unsigned)hidden);
+            fflush(probe_log);
+            return NULL;
+        }
+        if (live_output.splash_buffer) {
+            const VkResult result = pokopia_live_present_splash_show(&live_output, UINT64_C(1000000000));
+            shown += result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+        }
+        gfx_unlock();
+    }
+}
+
 static bool open_live_output(void)
 {
     if (live_present_command)
@@ -4149,7 +4188,11 @@ static bool open_live_output(void)
                                       live_present_command, capture);
     if (result != VK_SUCCESS)
         return false;
-    if (refresh_live_overlay(NULL, 0)) {
+    /* The launch splash first: the PS5 takes its own launch screen (the same picture) down at the app's first frame,
+     * so a black startup frame before it showed as a black gap. Then it is shown again every 200 ms (under the
+     * graphics lock, as the keyboard's own frames) until the game draws steadily, and its panel is freed. */
+    const bool splash_up = pokopia_splash_show(&live_output, probe_log);
+    if (!splash_up && refresh_live_overlay(NULL, 0)) {
         result = pokopia_live_present_show_overlay(&live_output, UINT64_C(5000000000));
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
             fputs("Live debug overlay startup frame submitted\n", probe_log);
@@ -4157,6 +4200,17 @@ static bool open_live_output(void)
             fprintf(probe_log, "Live debug startup frame failed (%d)\n", result);
         fflush(probe_log);
     }
+    pthread_t splash; /* also dismisses the system's launch screen once the game draws, splash or not */
+    if (!pthread_create(&splash, NULL, splash_main, NULL)) {
+        pthread_detach(splash);
+    } else {
+        pokopia_live_present_splash_close(&live_output);
+#if defined(__PROSPERO__)
+        extern int sceSystemServiceHideSplashScreen(void);
+        sceSystemServiceHideSplashScreen();
+#endif
+    }
+    fflush(probe_log);
     return !graphics.present.faulted;
 }
 #endif
@@ -4372,7 +4426,11 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         }
     }
 #endif
-    VkResult result = pokopia_live_present_frame(&live_output, &frame, UINT64_C(5000000000), &shot);
+    /* While the launch splash is up, the game's frames are not shown (its lone early frame is black): the splash
+     * thread closes the splash once the game draws steadily. */
+    VkResult result = live_output.splash_buffer
+                          ? VK_SUCCESS
+                          : pokopia_live_present_frame(&live_output, &frame, UINT64_C(5000000000), &shot);
     {
         /* R72: say why a requested screenshot was not saved. */
         static unsigned shot_failures;

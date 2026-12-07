@@ -311,6 +311,14 @@ bool pokopia_setup_run(FILE *log)
         if (repainted || since_shown >= 1.0) {
             last_shown = now;
             const VkResult shown = pokopia_live_present_show_menu(&live, UINT64_C(1000000000));
+#if defined(__PROSPERO__)
+            static bool dismissed; /* the PS5's launch screen (sce_sys/pic0.dds) goes once this screen is up */
+            if (!dismissed && (shown == VK_SUCCESS || shown == VK_SUBOPTIMAL_KHR)) {
+                extern int sceSystemServiceHideSplashScreen(void);
+                sceSystemServiceHideSplashScreen();
+                dismissed = true;
+            }
+#endif
             if (shown != VK_SUCCESS && shown != VK_SUBOPTIMAL_KHR && shown != VK_NOT_READY) {
                 char line[80];
                 snprintf(line, sizeof line, "the display stopped (%d)", (int)shown);

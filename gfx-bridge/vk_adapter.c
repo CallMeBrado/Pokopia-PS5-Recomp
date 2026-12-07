@@ -1289,8 +1289,12 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
                                   graphics_extent, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (result != VK_SUCCESS)
         goto fail;
-    fprintf(log, "Pokopia backend VideoOut %ux%u, %u images\n", adapter->present.extent.width,
-            adapter->present.extent.height, adapter->present.image_count);
+    {
+        /* the refresh the display was opened at: 119.88 Hz switches a 60 Hz TV picture (a blank second at launch) */
+        extern uint32_t pokopia_present_refresh_mhz;
+        fprintf(log, "Pokopia backend VideoOut %ux%u at %.3f Hz, %u images\n", adapter->present.extent.width,
+                adapter->present.extent.height, pokopia_present_refresh_mhz / 1000.0, adapter->present.image_count);
+    }
 #endif
 
     const uint32_t version = adapter->properties.apiVersion;

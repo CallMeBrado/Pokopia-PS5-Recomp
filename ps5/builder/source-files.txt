@@ -188,3 +188,7 @@ ps5/relaunch/main.c
 ps5/relaunch/Makefile
 ps5/relaunch/make-inc.py
 ps5/relaunch/relaunch_elf.inc
+gfx-bridge/splash.c
+gfx-bridge/splash.h
+gfx-bridge/splash_qoi.inc
+ps5/title/splash/make-splash.py
