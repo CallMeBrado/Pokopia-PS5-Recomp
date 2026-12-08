@@ -3115,6 +3115,9 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
             snprintf(label, sizeof label, "t%u%s%s%s", draw.textures[i].binding, draw.textures[i].shadow ? "S" : "",
                      draw.textures[i].texel ? "B" : "", draw.textures[i].as_array ? "A" : "");
             trace_texture(label, draw.textures[i].texture);
+            if (draw.textures[i].texel)
+                fprintf(nvn_replay_trace_log, "/v%d:%zu%s", (int)draw.textures[i].texel->format,
+                        draw.textures[i].texel->bytes, draw.textures[i].texel_data ? "d" : "");
         }
         fputc('\n', nvn_replay_trace_log);
     }
@@ -3163,11 +3166,37 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
             pokopia_vk_texture_dump(adapter, draw.depth_target, 0, 0, path);
         }
         for (uint32_t i = 0; i < draw.texture_count; ++i) {
-            if (draw.textures[i].texel)
-                continue;
             snprintf(path, sizeof path, "/data/pokopia/debug/dump-%s-t%u.bin", nvn_replay_dump_hash,
                      draw.textures[i].binding);
+            if (draw.textures[i].texel) { /* texture buffers: their raw bytes */
+                const PokopiaVkTexel *texel = draw.textures[i].texel;
+                const void *bytes = draw.textures[i].texel_data ? draw.textures[i].texel_data : texel->mapped;
+                FILE *raw = bytes ? fopen(path, "wb") : NULL;
+                if (raw) {
+                    fwrite(bytes, 1, texel->bytes, raw);
+                    fclose(raw);
+                }
+                continue;
+            }
             pokopia_vk_texture_dump(adapter, draw.textures[i].texture, 0, 0, path);
+        }
+        for (uint32_t i = 0; i < draw.uniform_count; ++i) { /* uniform buffers, raw, by binding */
+            snprintf(path, sizeof path, "/data/pokopia/debug/dump-%s-ub%u-%s.bin", nvn_replay_dump_hash,
+                     draw.uniforms[i].binding, vertex_uniform[i] ? "vs" : "fs");
+            FILE *raw = draw.uniforms[i].data.data ? fopen(path, "wb") : NULL;
+            if (raw) {
+                fwrite(draw.uniforms[i].data.data, 1, draw.uniforms[i].data.bytes, raw);
+                fclose(raw);
+            }
+        }
+        for (uint32_t i = 0; i < draw.binding_count; ++i) { /* vertex streams, raw */
+            snprintf(path, sizeof path, "/data/pokopia/debug/dump-%s-vs%u-stride%u.bin", nvn_replay_dump_hash, i,
+                     draw.bindings[i].stride);
+            FILE *raw = draw.streams[i].data ? fopen(path, "wb") : NULL;
+            if (raw) {
+                fwrite(draw.streams[i].data, 1, draw.streams[i].bytes, raw);
+                fclose(raw);
+            }
         }
         if (nvn_replay_trace_log) {
             fprintf(nvn_replay_trace_log, "#### dumped after %s\n", nvn_replay_dump_hash);

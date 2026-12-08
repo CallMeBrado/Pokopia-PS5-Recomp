@@ -430,8 +430,112 @@ static bool inflate_spirv(const uint8_t *stream, size_t stored, uint32_t *words,
 #endif
 }
 
+/* 1.3.7: the Pokedex model shader (fragment f936caf67c66a9fe, used only there) drew its models washed out, near
+ * white: its toon-ramp lighting landed at the bright end of the ramp. Its per-material flags (tMi_MaterialTable,
+ * the texture buffer the translator names fp_t_tcb_3A) pick the ramp row and an extra lighting path; with them
+ * read as 0 the models match the PC version (Recompia). Every image read from that variable becomes a null value
+ * of its type (OpConstantNull, then OpCopyObject padded with OpNop), so nothing else in the shader changes. */
+static void patch_pokedex_shader(NvnCachedShader *shader)
+{
+    if (strncmp(shader->hash, "f936caf67c66a9fe", 16) || !shader->words || shader->word_count < 6)
+        return;
+    uint32_t *w = shader->words;
+    const size_t n = shader->word_count;
+    enum { MAX_IDS = 64 };
+    uint32_t tainted[MAX_IDS], types[4];
+    unsigned tainted_count = 0, type_count = 0, reads = 0;
+    size_t first_function = 0;
+    for (size_t i = 5; i < n && (w[i] >> 16);) { /* the variable named fp_t_tcb_3A */
+        const uint32_t count = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 5 && count >= 3 && i + count <= n && !strncmp((const char *)&w[i + 2], "fp_t_tcb_3A", 12))
+            tainted[tainted_count++] = w[i + 1];
+        if (op == 54 && !first_function)
+            first_function = i;
+        i += count;
+    }
+    if (!tainted_count || !first_function)
+        return;
+    for (size_t i = 5; i < n && (w[i] >> 16);) { /* loads and image wrappers of it, then the reads */
+        const uint32_t count = w[i] >> 16, op = w[i] & 0xffff;
+        bool from = false;
+        for (unsigned k = 0; count >= 4 && k < tainted_count; ++k)
+            from |= w[i + 3] == tainted[k];
+        if (from && (op == 61 || op == 86 || op == 100 || op == 83) && tainted_count < MAX_IDS)
+            tainted[tainted_count++] = w[i + 2];
+        else if (from && op >= 87 && op <= 98) {
+            bool known = false;
+            for (unsigned k = 0; k < type_count; ++k)
+                known |= types[k] == w[i + 1];
+            if (!known && type_count < 4)
+                types[type_count++] = w[i + 1];
+            ++reads;
+        }
+        i += count;
+    }
+    if (!reads || !type_count)
+        return;
+    uint32_t *out = malloc((n + 3 * type_count) * sizeof *out);
+    if (!out)
+        return;
+    const uint32_t first_null = w[3];
+    size_t at = 0;
+    for (size_t i = 0; i < n;) {
+        const uint32_t count = i < 5 ? 1 : w[i] >> 16, op = i < 5 ? 0 : w[i] & 0xffff;
+        if (i == first_function)
+            for (unsigned k = 0; k < type_count; ++k) {
+                out[at++] = (3u << 16) | 46u; /* OpConstantNull */
+                out[at++] = types[k];
+                out[at++] = first_null + k;
+            }
+        bool read = false;
+        for (unsigned k = 0; i >= 5 && op >= 87 && op <= 98 && count >= 4 && k < tainted_count; ++k)
+            read |= w[i + 3] == tainted[k];
+        if (read) {
+            unsigned k = 0;
+            while (types[k] != w[i + 1])
+                ++k;
+            out[at++] = (4u << 16) | 83u; /* OpCopyObject type result null */
+            out[at++] = w[i + 1];
+            out[at++] = w[i + 2];
+            out[at++] = first_null + k;
+            for (uint32_t pad = 4; pad < count; ++pad)
+                out[at++] = 1u << 16; /* OpNop */
+        } else {
+            memcpy(out + at, w + i, count * sizeof *w);
+            at += count;
+        }
+        i += count;
+    }
+    out[3] = first_null + type_count;
+    free(shader->words);
+    shader->words = out;
+    shader->word_count = at;
+}
+
 static NvnShaderCacheStatus load_spirv(const NvnShaderCache *cache, const ShaderRecord *record, NvnCachedShader *out)
 {
+#if defined(__PROSPERO__)
+    /* Debug: /data/pokopia/debug/shaders/<hash>.spv replaces the packed shader (shader experiments). */
+    {
+        char path[96];
+        snprintf(path, sizeof path, "/data/pokopia/debug/shaders/%.16s.spv", out->hash);
+        FILE *override = fopen(path, "rb");
+        if (override) {
+            fseek(override, 0, SEEK_END);
+            const long size = ftell(override);
+            fseek(override, 0, SEEK_SET);
+            uint32_t *words = size > 20 && !(size % 4) ? malloc((size_t)size) : NULL;
+            const bool read = words && fread(words, 1, (size_t)size, override) == (size_t)size;
+            fclose(override);
+            if (read && parse_entry(words, (size_t)size / sizeof *words, out->stage, out->entry)) {
+                out->words = words;
+                out->word_count = (size_t)size / sizeof *words;
+                return NVN_SHADER_CACHE_OK;
+            }
+            free(words);
+        }
+    }
+#endif
     const bool packed = cache->pack_offset_col != SIZE_MAX;
     const char *name = shader_pack_name;
     char individual[21];
@@ -471,6 +575,7 @@ static NvnShaderCacheStatus load_spirv(const NvnShaderCache *cache, const Shader
     }
     out->words = words;
     out->word_count = bytes / sizeof *words;
+    patch_pokedex_shader(out);
     return NVN_SHADER_CACHE_OK;
 }
 
