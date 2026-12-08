@@ -11,13 +11,15 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
 
 ## Features
 
-- Gameplay with save and load support. Tested outdoor scenes ran at about **60 FPS** after loading.
-- **52.6 seconds to the title screen** in the v1.0.1 PS5 test, down from 54.9 seconds on the previous
-  build. The update uses native decompression for supported assets.
+- Gameplay with save and load support, at **60 FPS** in busy areas of the game world, including towns
+  full of Pokémon and grassy fields.
 - **120 Hz video output** on compatible displays and a selectable **30 FPS, 60 FPS, or Uncapped** frame
-  rate. Uncapped holds the game at 60 FPS during story scenes, menus and loading screens, which were
-  made for 60 FPS. In the game world Uncapped is usually slower than the 60 FPS cap, so 60 FPS is the
-  recommended setting.
+  rate. Uncapped lets the game world run above 60 FPS (about 68 FPS in a busy town on a 120 Hz display);
+  story scenes, menus and loading screens stay at 60 FPS, which they were made for.
+- **Frame generation** (optional, off by default): a generated frame between every two real ones, so the
+  60 FPS cap is shown as 120 and the 30 FPS cap as 60. It needs FSR 1 and a display at least twice as fast
+  as the cap, and pauses on loading screens so they stay quick.
+- **One save per PS5 profile**, and photos from the game's album saved to the PS5's **Media Gallery**.
 - **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
   during supported Pokémon conversations. Text entry uses an on-screen keyboard.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
@@ -119,7 +121,7 @@ Photos saved with "Save to Console Album" in the game go to the PS5's Media Gall
 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
-for confirm, adjust the frame limit and upscaler, pick the render resolution, toggle the FPS and
+for confirm, adjust the frame limit and upscaler, turn frame generation on or off, pick the render resolution, toggle the FPS and
 debug overlays, turn online Link Play and anonymous reports on or off, and install DLC. A new render
 resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
@@ -182,11 +184,17 @@ The port runs locally recompiled game code on the PS5 CPU. The [Horizon service 
 implements the Switch services the game uses, and the [NVN-to-Vulkan bridge](gfx-bridge/) replays
 commands on the PS5 [RADV driver](https://github.com/mihawk-99/PS5_Vulkan).
 
-The manual build uses WSL Ubuntu, the PS5 payload SDK, and the PS5_Vulkan RADV archive. See
-[`setup-build-host.sh`](ps5/scripts/setup-build-host.sh) and [`env.sh`](ps5/build/env.sh) for the
-build environment. Recompile your own dump and generate the shader cache, then run
-`ps5/build/compile-game.sh`, `ps5/build/compile-runtime.sh`, and `ps5/build/link-title.sh` to produce
-`ps5/dist/PPSA94010`.
+The build runs natively on Windows, with no WSL: [`winbuild.py`](ps5/build/winbuild.py) compiles and
+links the title with Zig's bundled clang and lld, the PS5 payload SDK and the PS5_Vulkan RADV archive.
+The Windows builder runs it for you and downloads those tools on its first build. To run it by hand:
+
+```text
+python ps5/build/winbuild.py --config winbuild.json [--jobs N] [--only runtime|game|link] [--split]
+```
+
+The config names the toolchain and your own dump's recompiled inputs. `--split` builds the RecompStore
+layout: a runtime-only title and a separate game package. Frame generation uses
+[MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) (`third_party/mihawkgen`).
 
 See the [builder workflow](.github/workflows/builder.yml), [performance notes](docs/PS5_60FPS_PLAN.md),
 and [original port plan](docs/PS5_PORT_PLAN.md) for details.

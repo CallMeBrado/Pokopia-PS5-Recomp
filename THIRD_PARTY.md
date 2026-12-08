@@ -13,6 +13,7 @@ The project as a whole is licensed under the GNU General Public License, version
 | Opus audio codec | fetched into `upstream/` (not tracked) | BSD-3-Clause |
 | pokopia-native's co-op module (Link Play), as vendored with extensions by Recompia (`Dittobyte/Recompia`) | `third_party/pokopia-coop/` | MIT (`third_party/pokopia-coop/LICENSE`); Recompia's changes GPL-3.0 |
 | Recompia's ldn:u and socket service glue, adapted to C | `horizon/ldn.c`, `horizon/bsd_ssl.c`, `gfx-bridge/linkplay.c` | GPL-3.0 |
+| MihawkGen (`mihawk-99/PS5_MihawkGen`): frame generation, its network weights included | `third_party/mihawkgen/` (glue in `gfx-bridge/framegen_glue.cpp`) | GPL-3.0-or-later (`third_party/mihawkgen/LICENSE.md`) |
 
 Sony's PS5 system libraries are used through the console's own system interfaces; they are not
 part of this repository.
