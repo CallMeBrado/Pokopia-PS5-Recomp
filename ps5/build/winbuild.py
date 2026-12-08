@@ -385,6 +385,8 @@ class Build:
         (out / "framegen").mkdir()
         shutil.copy2(REPO / "third_party/mihawkgen/models/network.fgw", out / "framegen/network.fgw")
         shutil.copy2(REPO / "third_party/mihawkgen/LICENSE.md", out / "framegen/LICENSE.md")
+        # 1.3.4: the 4K launch splash (gfx-bridge/splash.c reads /app0/splash.qoi first)
+        shutil.copy2(REPO / "ps5/title/splash/splash.qoi", out / "splash.qoi")
         self.run([str(c["native_tool"]), "self", "--inspect", "--file", str(out / "eboot.bin")], "inspect")
         log(f"runtime title: {out}")
         return out

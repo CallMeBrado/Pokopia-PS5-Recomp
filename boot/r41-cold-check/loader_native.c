@@ -4413,7 +4413,14 @@ static NvnFrontReplyKind present_nvn_frame(const uint64_t x[32])
     const uint32_t refresh_mhz = pokopia_present_refresh_mhz ? pokopia_present_refresh_mhz : 59940;
     if (frame_cap && frame_cap * 1000u < refresh_mhz - 1000u) {
         static uint64_t cap_due;
-        const uint64_t now = stat_now_ns(), frame = frame_cap == 30 ? UINT64_C(33000000) : UINT64_C(16400000);
+        /* 1.3.4: with frame generation, exactly a whole number of display refreshes: its presents queue up, and a
+         * period a little short of them (33.0 ms against 33.37 at 119.88 Hz) left the real frame one refresh
+         * instead of two every ~20 frames (judder at a 30 cap). */
+        const uint64_t refreshes_per_frame = (refresh_mhz + 500u * frame_cap) / (1000u * frame_cap);
+        const uint64_t frame = live_output.fg_wanted && refreshes_per_frame >= 2
+                                   ? refreshes_per_frame * UINT64_C(1000000000000) / refresh_mhz
+                                   : frame_cap == 30 ? UINT64_C(33000000) : UINT64_C(16400000);
+        const uint64_t now = stat_now_ns();
         if (cap_due > now) {
             present_pace_until = cap_due;
             STAT_ADD(stat_paced_frames, 1);
@@ -4511,6 +4518,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         fps_frames = 0;
 #if defined(__PROSPERO__)
         pokopia_telemetry_fps = fps;
+        pokopia_telemetry_fg_fps = pokopia_fg_fps;
 #endif
     }
 #if defined(__PROSPERO__)
@@ -4607,12 +4615,14 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         }
     }
 #endif
-    /* 1.3.3: frame generation with FSR, the cap at 60 or off, and a display above 100 Hz to show 120. */
+    /* 1.3.4: frame generation at any cap (uncapped counts as 60) with FSR, on a display at least twice as fast as
+     * the cap; each generated frame shown for half of a real frame's refreshes. */
     {
-        const unsigned cap = active_frame_cap();
+        const unsigned cap = active_frame_cap() ? active_frame_cap() : 60;
+        const unsigned refreshes = cap ? (unsigned)((pokopia_present_refresh_mhz + 500u * cap) / (1000u * cap)) : 0;
         live_output.fg_wanted = pokopia_settings.frame_generation &&
-                                pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && (cap == 60 || cap == 0) &&
-                                pokopia_present_refresh_mhz >= 100000;
+                                pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && refreshes >= 2;
+        live_output.fg_repeat = refreshes / 2 ? refreshes / 2 : 1;
     }
     /* While the launch splash is up, the game's frames are not shown (its lone early frame is black): the splash
      * thread closes the splash once the game draws steadily. */

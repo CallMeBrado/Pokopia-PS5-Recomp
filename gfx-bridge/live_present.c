@@ -1296,8 +1296,31 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
     else
         present->faulted = true;
     if (generated && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
-        /* 1.3.3: the real frame, one refresh after the generated one (FIFO), from the kept copy. */
         ++live->fg_generated;
+        /* 1.3.4: the generated frame again while it should stay up longer than one refresh (FIFO shows each
+         * present for one): at a 30 cap on a 120 Hz display it covers two of the real frame's four refreshes. */
+        for (uint32_t again = 1; again < live->fg_repeat && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR);
+             ++again) {
+            PokopiaPresentTarget extra;
+            result = begin_present(live, timeout_ns, &extra);
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+                break;
+            const VkCommandBuffer repeat = live->active_command;
+            barrier(repeat, extra.image, VK_IMAGE_LAYOUT_UNDEFINED, destination, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+            blit_whole(repeat, live->fg_out, extra.image, present->extent);
+            record_panels(live, repeat, extra.image);
+            barrier(repeat, extra.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+            result = vkEndCommandBuffer(repeat);
+            if (result == VK_SUCCESS)
+                result = pokopia_present_frame(present, repeat, timeout_ns);
+            else
+                present->faulted = true;
+        }
+    }
+    if (generated && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
+        /* 1.3.3: the real frame, one refresh after the generated one (FIFO), from the kept copy. */
         PokopiaPresentTarget real;
         result = begin_present(live, timeout_ns, &real);
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {

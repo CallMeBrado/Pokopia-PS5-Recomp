@@ -105,6 +105,7 @@ enum {
 
 volatile uint64_t pokopia_telemetry_frames;
 volatile double pokopia_telemetry_fps;
+volatile double pokopia_telemetry_fg_fps; /* 1.3.4: frames shown with frame generation, 0 while it is off */
 
 static char log_path[256];
 static char host[128] = DEFAULT_HOST;
@@ -399,6 +400,9 @@ static void describe(char *state, size_t state_size, char *detail, size_t detail
     snprintf(state, state_size, "%s", stop_reason ? "stopped" : frames ? "in game" : "loading");
     if (stop_reason)
         snprintf(detail, detail_size, "%.120s", stop_reason);
+    else if (frames && pokopia_telemetry_fg_fps > 0)
+        snprintf(detail, detail_size, "%.0f fps, FG %.0f, %up", pokopia_telemetry_fps, pokopia_telemetry_fg_fps,
+                 pokopia_render_height_running);
     else if (frames)
         snprintf(detail, detail_size, "%.0f fps, %up", pokopia_telemetry_fps, pokopia_render_height_running);
     else

@@ -27,7 +27,7 @@ typedef struct {
     bool link_play;      /* Link Play over the internet through Recompia's public relay (gfx-bridge/linkplay.c); on
                           * by default (internet_link_play in the ini; Port settings > Link Play) */
     bool frame_generation; /* 1.3.3: MihawkGen makes a frame between every two (gfx-bridge/live_present.c): 60 fps
-                            * shown as 120 on a 120 Hz display; with FSR and the cap at 60 or off. Off by default */
+                            * shown as 120, 30 as 60; with FSR, on a display at least twice the cap. Off by default */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;

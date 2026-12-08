@@ -105,6 +105,9 @@ typedef struct {
     VkImageLayout fg_hist_layout[2];
     uint32_t fg_cur;
     uint64_t fg_generated;
+    /* 1.3.4: refreshes each generated frame is shown for (set by the caller with fg_wanted): half of a real
+     * frame's refreshes, so the two halves are even (2 at a 30 cap on a 120 Hz display, else 1). */
+    uint32_t fg_repeat;
 } PokopiaLivePresent;
 
 /* Start with a zeroed object. Borrow an open native swapchain and a dedicated

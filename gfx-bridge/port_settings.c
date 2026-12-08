@@ -87,8 +87,8 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "# internet_link_play: 1 lets the game's Link Play reach other players over the internet (PS5 and Recompia\n"
             "# on PC) through Recompia's relay, 0 turns it off\n"
             "internet_link_play = %u\n"
-            "# frame_generation: 1 shows a generated frame between every two (60 fps as 120 on a 120 Hz display;\n"
-            "# with FSR and the cap at 60 or off), 0 off\n"
+            "# frame_generation: 1 shows a generated frame between every two (60 fps as 120, 30 as 60; with FSR),\n"
+            "# 0 off\n"
             "frame_generation = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
             settings->upscaler, settings->sharpness, settings->render_height, settings->anonymous_logs,

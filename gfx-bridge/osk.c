@@ -750,7 +750,7 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
     case POKOPIA_MENU_LINKPLAY:
         return v->link_play ? "Internet" : "Off";
     case POKOPIA_MENU_FRAMEGEN:
-        return v->frame_generation ? "On (120 fps)" : "Off";
+        return v->frame_generation ? "On" : "Off";
     case POKOPIA_MENU_DLC:
         if (!pokopia_dlc_count())
             return "Install";

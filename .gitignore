@@ -63,6 +63,8 @@ ps5/ctl/*.elf
 # MihawkGen frame generation: its trained weights and the upstream commit it was taken from
 !third_party/mihawkgen/models/network.fgw
 !third_party/mihawkgen/UPSTREAM_COMMIT
+# The 4K launch splash (ps5/title/splash/make-splash.py)
+!ps5/title/splash/splash.qoi
 !third_party/ftpsrv/LICENSE
 !gfx-bridge/setup_page.html
 !ps5/title/store/pic0.dds

@@ -22,6 +22,7 @@ void pokopia_telemetry_frame(void);
 /* Frames shown so far and the last one-second FPS sample (set by the present loop). */
 extern volatile uint64_t pokopia_telemetry_frames;
 extern volatile double pokopia_telemetry_fps;
+extern volatile double pokopia_telemetry_fg_fps;
 
 /* The GPU the graphics driver reports (vk_adapter.c): sent with the console model. */
 void pokopia_telemetry_set_gpu(const char *name, uint32_t vendor_id, uint32_t device_id);

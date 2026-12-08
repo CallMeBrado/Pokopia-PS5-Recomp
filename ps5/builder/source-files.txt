@@ -224,3 +224,4 @@ third_party/mihawkgen/src/shaders/sp_final.comp.h
 third_party/mihawkgen/src/shaders/sp_gather.comp.h
 third_party/mihawkgen/src/shaders/sp_up.comp.h
 third_party/mihawkgen/src/shaders/sp_vec.comp.h
+ps5/title/splash/splash.qoi

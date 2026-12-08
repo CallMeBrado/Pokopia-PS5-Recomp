@@ -37,7 +37,7 @@ TITLE_ID = "PPSA94011"
 # The only files a store release may contain (paths inside PPSA94011/).
 ALLOWED = {"eboot.bin", "sce_sys/param.json", "sce_sys/icon0.png", "sce_sys/pic0.dds", "sce_sys/pic1.dds",
            "sce_module/libc.prx", "opus-license.txt", "LICENSE.txt", "README.txt",
-           "framegen/network.fgw", "framegen/LICENSE.md"}  # MihawkGen frame generation (third_party/mihawkgen)
+           "framegen/network.fgw", "framegen/LICENSE.md", "splash.qoi"}  # MihawkGen frame generation (third_party/mihawkgen)
 # The launch backdrop the PS5 fades in while the title starts (ps5/title/store/make-backdrop.py), as pic0 and pic1.
 BACKDROP = REPO / "ps5/title/store/pic0.dds"
 ALLOWED_DIRS = {"game"}  # created empty: the store's folder setup fills it with the player's package

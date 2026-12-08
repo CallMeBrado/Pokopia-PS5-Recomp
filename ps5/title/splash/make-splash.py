@@ -4,7 +4,11 @@
 (https://qoiformat.org) and base64-encoded as a C string, which gfx-bridge/splash.c decodes and shows while the game
 starts. 256 colours halve the size and suit the flat art.
 
-    python ps5/title/splash/make-splash.py splash.jpg
+1.3.4: it also writes ps5/title/splash/splash.qoi, the picture at 3840x2160 in full colour, which the title ships
+beside the eboot and gfx-bridge/splash.c shows first (the built-in one is the fallback). Give it the 4K picture:
+the 1080p original was AI-upscaled with Real-ESRGAN x4plus anime (x4, then Lanczos to 3840x2160).
+
+    python ps5/title/splash/make-splash.py splash-4k.png
 """
 import sys
 from pathlib import Path
@@ -46,7 +50,11 @@ def qoi(pixels, width, height):
     return bytes(out + b"\0" * 7 + b"\1")
 
 
-image = Image.open(sys.argv[1]).convert("RGB").resize((1920, 1080), Image.LANCZOS)
+source = Image.open(sys.argv[1]).convert("RGB")
+big = source.resize((3840, 2160), Image.LANCZOS) if source.size != (3840, 2160) else source
+pixels4k = list(big.get_flattened_data() if hasattr(big, "get_flattened_data") else big.getdata())
+(REPO / "ps5/title/splash/splash.qoi").write_bytes(qoi(pixels4k, 3840, 2160))
+image = source.resize((1920, 1080), Image.LANCZOS)
 image = image.quantize(colors=256, dither=Image.Dither.NONE).convert("RGB")
 data = qoi(list(image.get_flattened_data() if hasattr(image, "get_flattened_data") else image.getdata()), 1920, 1080)
 import base64
