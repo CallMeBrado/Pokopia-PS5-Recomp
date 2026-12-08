@@ -9,6 +9,7 @@
 #include "vk_adapter.h"
 #include "../horizon/account_identity.h"
 #include "../horizon/hid.h"
+#include "../horizon/save_profile.h"
 #include "../horizon/save_store.h"
 #include "../ps5/game-api/pokopia_game_api.h"
 
@@ -25,7 +26,7 @@
 #define POKOPIA_PORT_VERSION "dev"
 #endif
 
-#define SAVE_ROOT "/data/pokopia/save-r40"
+#define SAVE_ROOT pokopia_save_root() /* 1.3.5: the PS5 profile's save */
 #define SAVE_STAGE "/data/pokopia/save-import"
 #define SAVE_BACKUPS "/data/pokopia/save-backups"
 
@@ -158,7 +159,6 @@ static const char *web_apply_save(void *opaque)
     struct stat info;
     if (stat(staged, &info))
         return "That save has no G00/CMNDAT.BIN. Choose the folder that holds G00, S00 and B00.";
-    mkdir(SAVE_ROOT, 0777);
     if (hzn_save_ensure_account(SAVE_ROOT, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1))
         return "The PS5's save folder could not be prepared.";
     char account[HZN_SAVE_PATH_MAX];

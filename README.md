@@ -108,7 +108,9 @@ from the PS5 home screen.
 Close the game, rebuild it with the latest Windows builder, and install the rebuilt output. For a
 folder or FTP update, move the old `PPSA94010` folder outside the scanned locations first. FTP
 requires the destination to be free. For an image update, replace the old image in your scan location.
-Saves are stored separately at `/data/pokopia/save-r40`. Back up that directory before updating.
+Saves are stored separately at `/data/pokopia/save-r40`, one folder per PS5 profile in `profiles/<user id>` (its
+`profile.txt` names the profile). A save copied to `save-r40/account` moves to the next profile without a save that
+starts the game. Back up that directory before updating.
 
 ## Port settings
 

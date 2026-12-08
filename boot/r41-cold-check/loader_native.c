@@ -68,6 +68,9 @@
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
+#ifndef _WIN32
+#include "../../horizon/save_profile.h"
+#endif
 #include "../../gfx-bridge/vk_flush.h"
 #include "../../gfx-bridge/osk.h"
 #include "../../horizon/stpl.h"
@@ -200,7 +203,7 @@ static HznHidState hid_state;
 #ifdef _WIN32
 static char account_save_root[HZN_SAVE_PATH_MAX];
 #else
-static const char account_save_root[] = "/data/pokopia/save-r40";
+static char account_save_root[HZN_SAVE_PATH_MAX]; /* 1.3.5: the PS5 profile's (horizon/save_profile.c) */
 static int native_pad = -1;
 /* R96: debug/framecap (30, 60 or 0), -1 when the port menu's setting applies. */
 static volatile int pokopia_frame_cap_override = -1;
@@ -221,6 +224,7 @@ static PokopiaLiveTextureUpload texture_upload;
 static NvnShaderCache *shaders;
 #ifndef _WIN32
 static PokopiaLivePresent live_output;
+static volatile bool pokopia_frame_loading; /* 1.3.5: this frame has no 3D world, e.g. a loading screen (frame_kind_note) */
 
 static unsigned active_frame_cap(void)
 {
@@ -4447,8 +4451,38 @@ static void release_nvn_image(uint64_t window, uint32_t index)
     rec_unlock();
 }
 
+/* 1.3.5: whether the frame draws the 3D world (20+ depth-written draws at render size: the scene and its shadow map).
+ * Loading screens (a few: only the 3D Ditto), the title and menus over black are not world frames: frame generation
+ * is off there, since the loader waits on the GPU work it would add (startup loading 97-114 s -> 37 s). Every change
+ * is logged with how long the previous state lasted. */
+static void frame_kind_note(void)
+{
+    extern volatile unsigned nvn_replay_world_draws;
+    static int kind = -1;
+    static uint64_t since_ns, frames;
+    static unsigned changes;
+    const unsigned world = __atomic_exchange_n(&nvn_replay_world_draws, 0, __ATOMIC_RELAXED);
+    const int now_kind = world >= 20 ? 0 : 1;
+    pokopia_frame_loading = now_kind != 0;
+    const uint64_t now = stat_now_ns();
+    ++frames;
+    if (now_kind == kind)
+        return;
+    static const char *const names[] = {"world", "no world (loading, title)"};
+    if (kind >= 0 && changes < 400) {
+        fprintf(probe_log, "Frames: %s after %s for %.2f s (%" PRIu64 " frames)\n", names[now_kind], names[kind],
+                (now - since_ns) * 1e-9, frames - 1);
+        fflush(probe_log);
+        ++changes;
+    }
+    kind = now_kind;
+    since_ns = now;
+    frames = 1;
+}
+
 static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
 {
+    frame_kind_note();
 #if defined(__PROSPERO__)
     if (delay_listed[0])
         delay_spin();
@@ -4621,7 +4655,8 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         const unsigned cap = active_frame_cap() ? active_frame_cap() : 60;
         const unsigned refreshes = cap ? (unsigned)((pokopia_present_refresh_mhz + 500u * cap) / (1000u * cap)) : 0;
         live_output.fg_wanted = pokopia_settings.frame_generation &&
-                                pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && refreshes >= 2;
+                                pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && refreshes >= 2 &&
+                                !pokopia_frame_loading;
         live_output.fg_repeat = refreshes / 2 ? refreshes / 2 : 1;
     }
     /* While the launch splash is up, the game's frames are not shown (its lone early frame is black): the splash
@@ -7876,8 +7911,10 @@ int pokopia_guest_probe(FILE *log)
     /* DLC installed from the player's own .nsp (Port settings > DLC). */
     fprintf(probe_log, "DLC: %u add-on%s installed in " POKOPIA_DLC_STORE "\n", pokopia_dlc_scan(),
             pokopia_dlc_count() == 1 ? "" : "s");
+    snprintf(account_save_root, sizeof account_save_root, "%s", pokopia_save_root());
+    fprintf(probe_log, "Save: %s\n", pokopia_save_profile_note());
     /* The save folder open to the console's FTP server: back up, move a save between the PS5 and a PC. */
-    fprintf(probe_log, "Save folder permissions opened: %d entries\n", hzn_save_open_permissions(account_save_root));
+    fprintf(probe_log, "Save folder permissions opened: %d entries\n", hzn_save_open_permissions(POKOPIA_SAVE_TOP));
 #endif
 #endif
     memset(worker_tls_used, 0, sizeof worker_tls_used);

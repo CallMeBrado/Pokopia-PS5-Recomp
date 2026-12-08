@@ -129,6 +129,8 @@ horizon/ps4-pcm-stream.cpp
 horizon/ps4-pcm-stream.h
 horizon/readonly_page.c
 horizon/readonly_page.h
+horizon/save_profile.c
+horizon/save_profile.h
 horizon/save_store.c
 horizon/save_store.h
 horizon/sm.c

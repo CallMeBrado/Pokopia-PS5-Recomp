@@ -2714,6 +2714,10 @@ static const ParsedResources *parsed_resources(const char *resources)
     return ok ? entry : NULL;
 }
 
+/* 1.3.5: draws of the 3D world this frame (depth written at 1024x576 or more: the scene and its shadow map); the
+ * loader reads and clears it at each present to keep frame generation off on loading screens. */
+volatile unsigned nvn_replay_world_draws;
+
 static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, const Draw *record, bool execute)
 {
     const NvnReplayConfig *config = &replay->config;
@@ -3091,6 +3095,8 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
         }
     }
     const bool drawn = ready && config->draw_generic(config->opaque, &draw);
+    if (drawn && draw.depth_target && draw.depth_write && draw.extent.width >= 1024 && draw.extent.height >= 576)
+        __atomic_fetch_add(&nvn_replay_world_draws, 1, __ATOMIC_RELAXED);
     if (tracing) {
         fprintf(nvn_replay_trace_log, "draw %s/%s %s n=%u inst=%u vp=%.0f,%.0f,%.0fx%.0f dt=%d dw=%d cmp=%d blend=%d mask=%#x bias=%d",
                 stages[0].hash ? stages[0].hash : "-", stage_count > 1 && stages[1].hash ? stages[1].hash : "-",
