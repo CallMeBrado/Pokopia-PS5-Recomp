@@ -2,10 +2,85 @@
 #include "ngc.h"
 #include "cmif.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "../gfx-bridge/jpeg_encode.h"
 
 enum { INVALID_COMBINATION = 0xe801, INVALID_OBJECT = 0xf601, OUT_OF_RESOURCE = 0xce01, DOMAIN_ROOT = 1 };
+
+#ifndef _WIN32
+/* 1.3.6: the picture also goes to the PS5's Media Gallery through the system's content export library, imported at
+ * link time (ps5/compat/content_export_stub.c; run-time symbol lookup is refused to this title). Prototypes as AnyPS5
+ * and shadPS4 model libSceContentExport. Each try is noted in /data/pokopia/screenshots/gallery.txt. */
+typedef struct {
+    void *(*alloc)(size_t size, void *user);
+    void (*release)(void *pointer, void *user);
+    void *user;
+} ExportInit;
+typedef struct {
+    char title[257], comment[257], content_type[65];
+} ExportParam;
+int sceContentExportInit(const ExportInit *param);
+int sceContentExportStart(void);
+int sceContentExportFromFile(int id, const ExportParam *param, const char *source, char *path, size_t size);
+int sceContentExportFinish(int id);
+int sceSysmoduleLoadModule(uint16_t id);
+enum { SYSMODULE_CONTENT_EXPORT = 0xa6 };
+
+static void *export_alloc(size_t size, void *user)
+{
+    (void)user;
+    return malloc(size);
+}
+
+static void export_release(void *pointer, void *user)
+{
+    (void)user;
+    free(pointer);
+}
+
+static void gallery_export(const char *path)
+{
+    static int initialized = 1;
+    static const ExportInit params = { export_alloc, export_release, NULL };
+    static int loaded = 1;
+    if (loaded > 0) /* binds the imports (a call before it jumps to address 0) */
+        loaded = sceSysmoduleLoadModule(SYSMODULE_CONTENT_EXPORT);
+    if (initialized > 0 && loaded >= 0)
+        initialized = sceContentExportInit(&params);
+    if (loaded < 0)
+        initialized = loaded;
+    int id = -1, result = initialized;
+    char exported[0x401] = {0};
+    if (initialized >= 0) {
+        id = sceContentExportStart();
+        result = id;
+        if (id >= 0) {
+            ExportParam param;
+            memset(&param, 0, sizeof param);
+            strcpy(param.title, "Pokopia");
+            strcpy(param.content_type, "image/jpeg");
+            result = sceContentExportFromFile(id, &param, path, exported, sizeof exported - 1);
+            sceContentExportFinish(id);
+        }
+    }
+    FILE *log = fopen("/data/pokopia/screenshots/gallery.txt", "a");
+    if (log) {
+        fprintf(log, "%s: init=%#x session=%d result=%#x gallery=%s\n", path, (unsigned)initialized, id,
+                (unsigned)result, exported);
+        fclose(log);
+    }
+}
+#else
+static void gallery_export(const char *path)
+{
+    (void)path;
+}
+#endif
 
 bool hzn_ngc_init(HznNgc *session, HznNgcKind kind, const HznNgcConfig *config)
 {
@@ -128,6 +203,96 @@ static HznNgcReply settings(HznNgc *s, const HznHipcRequest *r, const uint8_t *c
     }
 }
 
+/* caps:su: the picture (RGBA, 1280x720 or 1920x1080 by its size) as a JPEG in /data/pokopia/screenshots. */
+static void save_picture(HznNgc *s, HznGuestBuffer image, const struct tm *when)
+{
+    uint32_t width = 0, height = 0;
+    if (image.size >= 1920ull * 1080 * 4)
+        width = 1920, height = 1080;
+    else if (image.size >= 1280ull * 720 * 4)
+        width = 1280, height = 720;
+    const size_t pixels = (size_t)width * height;
+    const uint8_t *rgba = width && s->config.guest ? s->config.guest(s->config.opaque, image.address, pixels * 4, false)
+                                                   : NULL;
+    if (!rgba)
+        return;
+    uint8_t *rgb = malloc(pixels * 3);
+    const size_t jpeg_capacity = pixels * 2;
+    uint8_t *jpeg = malloc(jpeg_capacity);
+    if (rgb && jpeg) {
+        for (size_t i = 0; i < pixels; ++i)
+            memcpy(rgb + i * 3, rgba + i * 4, 3);
+        const size_t bytes = pokopia_jpeg_encode(rgb, width, height, 92, jpeg, jpeg_capacity);
+        mkdir("/data/pokopia/screenshots", 0777);
+        char path[96];
+        snprintf(path, sizeof path, "/data/pokopia/screenshots/pokopia-%04d%02d%02d-%02d%02d%02d.jpg",
+                 when->tm_year + 1900, when->tm_mon + 1, when->tm_mday, when->tm_hour, when->tm_min, when->tm_sec);
+        FILE *file = bytes ? fopen(path, "wb") : NULL;
+        if (file) {
+            fwrite(jpeg, 1, bytes, file);
+            fclose(file);
+            chmod(path, 0666);
+            gallery_export(path);
+        }
+    }
+    free(rgb);
+    free(jpeg);
+}
+
+static HznNgcReply screenshots(HznNgc *s, const HznHipcRequest *r, uint8_t *tls, size_t size, bool domain,
+                               uint32_t command)
+{
+    switch (command) {
+    case 32: /* SetShimLibraryVersion */
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, NULL, 0));
+    case 201: /* SaveScreenShot */
+    case 203: /* SaveScreenShotEx0 */
+    case 205: /* SaveScreenShotEx1 (application data, picture) */
+    case 206: /* SaveScreenShotEx2 (user ids, picture) */ {
+        const time_t now = time(NULL);
+        struct tm when;
+        gmtime_r(&now, &when);
+        /* the picture is the last send (A) buffer */
+        const HznGuestBuffer image = r->sends ? r->a[r->sends - 1] : (HznGuestBuffer){0};
+        save_picture(s, image, &when);
+        /* ApplicationAlbumEntry: size, hash, date and time, storage (SD card), content (screenshot) */
+        uint8_t entry[0x20] = {0};
+        memcpy(entry, &image.size, 8);
+        const uint16_t year = (uint16_t)(when.tm_year + 1900);
+        memcpy(entry + 16, &year, 2);
+        entry[18] = (uint8_t)(when.tm_mon + 1);
+        entry[19] = (uint8_t)when.tm_mday;
+        entry[20] = (uint8_t)when.tm_hour;
+        entry[21] = (uint8_t)when.tm_min;
+        entry[22] = (uint8_t)when.tm_sec;
+        entry[24] = 1;
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, entry, sizeof entry));
+    }
+    default:
+        return boundary(command);
+    }
+}
+
+/* caps:u, the album as the application sees it: always room for one more picture, and none listed. */
+static HznNgcReply album(uint8_t *tls, size_t size, bool domain, uint32_t command)
+{
+    const uint64_t none = 0;
+    switch (command) {
+    case 32:  /* SetShimLibraryVersion */
+    case 130: /* PrecheckToCreateContentsByAruid */
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, NULL, 0));
+    case 102: /* GetAlbumFileList0AafeAruidDeprecated */
+    case 104: /* GetAlbumFileSizeByAruid */
+    case 140: /* GetAlbumFileList1AafeAruidDeprecated */
+    case 141: /* GetAlbumFileList2AafeUidAruidDeprecated */
+    case 142: /* GetAlbumFileList3AaeAruid */
+    case 143: /* GetAlbumFileList4AaeUidAruid */
+        return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &none, sizeof none));
+    default:
+        return boundary(command);
+    }
+}
+
 HznNgcReply hzn_ngc_send_sync(HznNgc *s, uint8_t *tls, size_t size)
 {
     if (s->closed || !s->shared)
@@ -182,6 +347,10 @@ HznNgcReply hzn_ngc_send_sync(HznNgc *s, uint8_t *tls, size_t size)
     uint32_t value = 0;
     if (s->kind == HZN_SET)
         return settings(s, &r, cmif, tls, size, domain, command);
+    if (s->kind == HZN_CAPS)
+        return screenshots(s, &r, tls, size, domain, command);
+    if (s->kind == HZN_CAPS_ALBUM)
+        return album(tls, size, domain, command);
     if (s->kind == HZN_NGCT) {
         if (command == 0) /* Match: nothing matched */
             return wrote(hzn_cmif_reply_data(tls, size, domain, 0, &value, sizeof value));

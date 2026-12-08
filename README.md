@@ -112,6 +112,9 @@ Saves are stored separately at `/data/pokopia/save-r40`, one folder per PS5 prof
 `profile.txt` names the profile). A save copied to `save-r40/account` moves to the next profile without a save that
 starts the game. Back up that directory before updating.
 
+Photos saved with "Save to Console Album" in the game go to the PS5's Media Gallery, with a JPEG copy in
+`/data/pokopia/screenshots`.
+
 ## Port settings
 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's

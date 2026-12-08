@@ -256,6 +256,12 @@ class Build:
             self.compile_all([(self.cfg["vk_stubs"] / source, o, ["-std=c11", "-O2", "-fPIC"])], name)
             self.run([self.zig, "ld.lld", "-m", "elf_x86_64", "--shared", "-soname", f"{name}.prx",
                       "-o", str(stubs / f"{name}.so"), str(o)], f"{name} stub")
+        # 1.3.6: the Media Gallery export (horizon/ngc.c), not among the SDK's stub libraries
+        o = self.work / "obj/libSceContentExport_stub.o"
+        self.compile_all([(REPO / "ps5/compat/content_export_stub.c", o, ["-std=c11", "-O2", "-fPIC"])],
+                         "libSceContentExport")
+        self.run([self.zig, "ld.lld", "-m", "elf_x86_64", "--shared", "-soname", "libSceContentExport.prx",
+                  "-o", str(stubs / "libSceContentExport.so"), str(o)], "libSceContentExport stub")
 
     def runtime_obj(self):
         """Split runtimes compile with POKOPIA_GAME_MODULE, so they keep their own objects."""
@@ -328,7 +334,8 @@ class Build:
                    "-o", str(self.work / "pokopia.elf"),
                    str(self.work / "obj/app_crt.o"), str(self.work / "obj/app_cpp_runtime.o")]
                 + [str(o) for o in objs]
-                + [str(self.work / "stubs/libSceAgc.so"), str(self.work / "stubs/libSceAgcDriver.so"), "--start-group"]
+                + [str(self.work / "stubs/libSceAgc.so"), str(self.work / "stubs/libSceAgcDriver.so"),
+                   str(self.work / "stubs/libSceContentExport.so"), "--start-group"]
                 + [str(l) for l in game_libs] + [str(c["opus_lib"]), "--end-group"]
                 + inputs + ["--as-needed"] + [str(s) for s in stub_sos] + ["--hash-style=gnu"])
         rsp = self.work / "link.rsp"
@@ -338,7 +345,8 @@ class Build:
         tool = str(c["native_tool"])
         self.run([tool, "link", "--in", str(self.work / "pokopia.elf"), "--out", str(self.work / "eboot.elf"),
                   "--stub-dir", str(sdk / "target/lib"), "--stub", str(self.work / "stubs/libSceAgc.so"),
-                  "--stub", str(self.work / "stubs/libSceAgcDriver.so"), "--module-sdk", "0x02000009",
+                  "--stub", str(self.work / "stubs/libSceAgcDriver.so"),
+                  "--stub", str(self.work / "stubs/libSceContentExport.so"), "--module-sdk", "0x02000009",
                   "--companion-sdk", "0x08050001", "--file-name", "eboot.elf"], "module conversion")
 
     def title(self):

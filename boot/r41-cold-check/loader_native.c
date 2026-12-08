@@ -6738,9 +6738,11 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
     if (service && service->type == SERVICE_NGC) {
         const HznNgcReply reply = hzn_ngc_send_sync(&service->state.ngc, tls, 0x100);
         if (!reply.handled) {
-            fprintf(probe_log, "%s: unsupported command %u\n", service->state.ngc.kind == HZN_SET ? "set" : "ngc",
-                    (unsigned)reply.command);
-            stop("unsupported text filter (ngc) or settings (set) command", reply.command);
+            static const char *const names[] = {"ngc", "ngct", "set", "caps:su", "caps:u"};
+            fprintf(probe_log, "%s: unsupported command %u\n", names[service->state.ngc.kind], (unsigned)reply.command);
+            stop(service->state.ngc.kind >= HZN_CAPS ? "unsupported album (caps:su, caps:u) command"
+                                                     : "unsupported text filter (ngc) or settings (set) command",
+                 reply.command);
         }
         context->x[0] = reply.result;
         return true;
@@ -6994,6 +6996,9 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
     HznSmReply reply = hzn_sm_send_sync(&service_manager, handle, tls, 0x100);
     if (reply.kind == HZN_SM_SERVICE_BOUNDARY) {
         ServiceType type;
+        /* 1.3.5: which of the small services (ngc.h) was asked for, set here: reply is reused by the move below,
+         * which leaves reply.service empty (set and caps:su ran as the text filter). */
+        int ngc_kind = 0;
 #ifdef POKOPIA_GFX
         const bool ssl = strcmp(reply.service, "ssl:s") == 0;
         const bool bcat = strcmp(reply.service, "bcat:u") == 0;
@@ -7027,8 +7032,14 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
         } else if (strcmp(reply.service, "ldn:u") == 0) {
             type = SERVICE_LDN;
         } else if (strcmp(reply.service, "ngc:u") == 0 || strcmp(reply.service, "ngct:u") == 0 ||
-                   strcmp(reply.service, "set") == 0) {
+                   strcmp(reply.service, "set") == 0 || strcmp(reply.service, "caps:su") == 0 ||
+                   strcmp(reply.service, "caps:u") == 0) {
             type = SERVICE_NGC;
+            ngc_kind = strcmp(reply.service, "ngct:u") == 0    ? HZN_NGCT
+                       : strcmp(reply.service, "set") == 0     ? HZN_SET
+                       : strcmp(reply.service, "caps:su") == 0 ? HZN_CAPS
+                       : strcmp(reply.service, "caps:u") == 0  ? HZN_CAPS_ALBUM
+                                                               : HZN_NGC;
         } else if (bcat || strcmp(reply.service, "nifm:u") == 0) {
             type = SERVICE_OFFLINE_APP;
         } else if (strcmp(reply.service, "stpl:u") == 0) {
@@ -7113,11 +7124,7 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
             if (type == SERVICE_LDN && !hzn_ldn_init(&slot->state.ldn, HZN_LDN_CREATOR, &ldn_config))
                 stop("could not initialize the Link Play service", slot->handle);
             if (type == SERVICE_NGC &&
-                !hzn_ngc_init(&slot->state.ngc,
-                              strcmp(reply.service, "ngct:u") == 0 ? HZN_NGCT
-                              : strcmp(reply.service, "set") == 0  ? HZN_SET
-                                                                   : HZN_NGC,
-                              &ngc_config))
+                !hzn_ngc_init(&slot->state.ngc, (HznNgcKind)ngc_kind, &ngc_config))
                 stop("could not initialize the text filter service", slot->handle);
             if (type == SERVICE_FSP && !init_fsp(slot))
                 stop("could not initialize the filesystem service", slot->handle);

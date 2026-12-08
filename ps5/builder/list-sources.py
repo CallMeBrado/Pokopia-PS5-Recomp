@@ -22,7 +22,7 @@ REPO = HERE.parents[1]
 # Read or run by the builder besides the compiled sources and their headers.
 SCRIPTS = [
     "ps5/build/winbuild.py", "ps5/build/compile-runtime.sh", "ps5/build/patch-lift.py",
-    "ps5/build/compile-game.sh", "ps5/build/native-inflate.h",
+    "ps5/build/compile-game.sh", "ps5/build/native-inflate.h", "ps5/compat/content_export_stub.c",
     "ps5/build/prepare-packed-floats.py", "ps5/build/pack-shaders.py", "ps5/title/param.json",
     "third_party/mihawkgen/models/network.fgw", "third_party/mihawkgen/LICENSE.md", "ps5/title/splash/splash.qoi",
     "cpu-probe/generate.py", "loader-probe/prepare.py", "sdk-bringup/worker-site.py",
