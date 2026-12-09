@@ -53,7 +53,8 @@ const char *pokopia_save_root(void)
         moved = is_dir(mine) ? "; a save in " POKOPIA_SAVE_TOP "/account was left there (this profile has one)"
               : !rename(legacy, mine) ? "; moved the save from " POKOPIA_SAVE_TOP "/account here"
                                       : "; could not move the save from " POKOPIA_SAVE_TOP "/account";
-    snprintf(note, sizeof note, "PS5 user %08x \"%s\": %s%s", (unsigned)user, name, root, moved);
+    /* 1.3.9: not the profile's name: the log goes out with the anonymous reports (docs/TELEMETRY.md) */
+    snprintf(note, sizeof note, "%s%s", root, moved);
     return root;
 }
 

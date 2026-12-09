@@ -1101,3 +1101,77 @@ void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsi
         scale = scale * (float)room / (float)w;
     draw_text(&c, x, (int)height - (int)(40 * s), text, scale, white);
 }
+
+/* --- the save request prompt ------------------------------------------------------------------------------- */
+
+void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8_t *pixels, unsigned width,
+                              unsigned height, bool bgra)
+{
+    /* Laid out for a 1400 x 600 panel and scaled. */
+    const float s = (float)width / 1400.0f;
+    const Color frame = {24, 32, 80}, band = {38, 52, 128}, white = {255, 255, 255}, panel = {247, 248, 250},
+                ink = {52, 54, 64}, select = {0, 168, 255}, button = {228, 231, 238}, send = {48, 112, 232};
+    const Canvas c = {pixels, width, height, bgra};
+    fill(&c, 0, 0, (int)width, (int)height, frame);
+    const int border = (int)(6 * s) + 1, head = (int)(110 * s);
+    fill(&c, border, border, (int)width - 2 * border, head, band);
+    static const char *const title = "Help fix a bug";
+    draw_text(&c, (int)(50 * s), (int)(76 * s), title, 0.8f * s, white);
+    static const char *const brand = "Pokopia PS5";
+    draw_text(&c, (int)width - (int)(50 * s) - text_width(brand, 0.45f * s), (int)(72 * s), brand, 0.45f * s,
+              (Color){190, 200, 240});
+    fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
+
+    /* the message, word-wrapped to four lines */
+    const char *p = message && *message ? message : "The developer would like a copy of your save to fix a bug.";
+    const float text_scale = 0.6f * s;
+    const int room = (int)width - (int)(100 * s);
+    for (int i = 0; i < 4 && *p; ++i) {
+        char line[220];
+        size_t n = 0, cut = 0;
+        while (p[n] && n + 1 < sizeof line) {
+            line[n] = p[n];
+            line[n + 1] = '\0';
+            if (text_width(line, text_scale) > room)
+                break;
+            if (p[n] == ' ')
+                cut = n;
+            ++n;
+        }
+        if (p[n] && cut)
+            n = cut;
+        memcpy(line, p, n);
+        line[n] = '\0';
+        draw_text(&c, (int)(50 * s), (int)((190 + 62 * i) * s), line, text_scale, ink);
+        p += n;
+        while (*p == ' ')
+            ++p;
+    }
+
+    /* the two buttons */
+    static const char *const labels[2] = {"Send my save", "Don't send"};
+    const int bw = (int)(470 * s), bh = (int)(96 * s), gap = (int)(60 * s), by = (int)height - (int)(200 * s);
+    int bx = ((int)width - 2 * bw - gap) / 2;
+    for (int i = 0; i < 2; ++i, bx += bw + gap) {
+        const bool selected = i == choice;
+        if (selected)
+            round_rect(&c, bx - (int)(8 * s), by - (int)(8 * s), bw + (int)(16 * s), bh + (int)(16 * s), (int)(24 * s),
+                       select);
+        round_rect(&c, bx, by, bw, bh, (int)(16 * s), selected ? send : button);
+        draw_text(&c, bx + (bw - text_width(labels[i], 0.62f * s)) / 2, by + bh / 2 + (int)(20 * s), labels[i],
+                  0.62f * s, selected ? white : ink);
+    }
+
+    /* legend: the confirm button chooses, the other one never sends */
+    const int legend_y = (int)height - border - (int)(44 * s), icon_r = (int)(22 * s);
+    int lx = (int)(50 * s);
+    button_icon(&c, lx + icon_r, legend_y, icon_r, cross ? 'x' : 'o');
+    lx += 2 * icon_r + (int)(12 * s);
+    draw_text(&c, lx, legend_y + (int)(16 * s), "Choose", 0.5f * s, ink);
+    lx += text_width("Choose", 0.5f * s) + (int)(50 * s);
+    button_icon(&c, lx + icon_r, legend_y, icon_r, cross ? 'o' : 'x');
+    lx += 2 * icon_r + (int)(12 * s);
+    draw_text(&c, lx, legend_y + (int)(16 * s), "Don't send", 0.5f * s, ink);
+    lx += text_width("Don't send", 0.5f * s) + (int)(50 * s);
+    draw_text(&c, lx, legend_y + (int)(16 * s), "Left/Right  Select", 0.5f * s, ink);
+}

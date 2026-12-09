@@ -43,6 +43,16 @@ extern volatile unsigned pokopia_update_state;
 extern volatile unsigned pokopia_update_seq;
 extern const char pokopia_port_version[];
 
+/* Save requests (docs/TELEMETRY.md "Save requests"): the maintainer can ask one player, from the dashboard, for a
+ * copy of their save to reproduce a bug where they are. When the server's answer carries one this player was not
+ * asked about yet, pokopia_save_request is set to its id, pokopia_save_message to the text to show, and
+ * pokopia_save_request_seq changes; the present loop then asks the player (loader_native.c) and passes the answer
+ * to pokopia_save_request_answer. Only on yes are the game's save files sent (not the PS5 profile name). */
+extern volatile long pokopia_save_request;
+extern char pokopia_save_message[208];
+extern volatile unsigned pokopia_save_request_seq;
+void pokopia_save_request_answer(long request, int yes);
+
 /* The game stopped (loader_native.c stop): reported as "stopped" with the reason. */
 void pokopia_telemetry_stopped(const char *reason);
 

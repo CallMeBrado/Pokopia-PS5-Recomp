@@ -43,10 +43,19 @@ can also carry a short notice, shown for a few seconds at the top of the screen.
 server sends one when a newer version is out. While **Send anonymous logs** is off, the game does
 not check for updates either, and the Updates page says so.
 
+Save requests (from 1.3.9): to fix a bug that shows up only in a certain place, the maintainer can ask
+one player for a copy of their save from the reports page. That player's game then asks them on screen
+whether to send it, with a short message from the maintainer, **Send my save** or **Don't send**
+(selected first). Nothing is sent unless they choose **Send my save**; the game asks only once per
+request and remembers the answer in `/data/pokopia/save-request.txt`. Only the game's own save files
+(the `account` folder of your profile's save) are sent, not the `profile.txt` with your PS5 profile name.
+The maintainer keeps the save only to reproduce the bug, and it is removed with the rest of your reports
+on request.
+
 ## What is not sent or kept
 
-No console serial, PSN name, account ID, IP address or other network details, saves, or anything
-outside the port's own log. The server stores no IP addresses. Reports, logs and screenshots are
+No console serial, PSN name, PS5 profile name, account ID, IP address or other network details, or
+anything outside the port's own log. Saves only as described under save requests: when you say yes. The server stores no IP addresses. Reports, logs and screenshots are
 kept so problems can be compared over time, and only the maintainer can see them. To have yours
 removed, open an issue with the install ID from `/data/pokopia/install-id.txt`.
 

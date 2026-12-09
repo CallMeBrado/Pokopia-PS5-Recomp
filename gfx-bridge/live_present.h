@@ -76,6 +76,12 @@ typedef struct {
     void *notice_pixels;
     bool notice_coherent, notice_visible;
     uint32_t notice_width, notice_height;
+    /* 1.3.9: the save request's Yes/No prompt, centred (loader_native.c). */
+    VkBuffer prompt_buffer;
+    VkDeviceMemory prompt_memory;
+    void *prompt_pixels;
+    bool prompt_coherent, prompt_visible;
+    uint32_t prompt_width, prompt_height;
     /* R96: the title screen's "PlayStation Edition" banner (ps_banner.h),
      * blended into the FSR output at (banner_x, banner_y) while banner_alpha
      * is above zero. Built on first use. */
@@ -149,6 +155,10 @@ VkResult pokopia_live_present_show_menu(PokopiaLivePresent *live, uint64_t timeo
 VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
     uint8_t **pixels, bool *bgra);
 VkResult pokopia_live_present_notice_flush(PokopiaLivePresent *live);
+/* The same for the save request prompt (shown centred while prompt_visible). */
+VkResult pokopia_live_present_prompt_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
+    uint8_t **pixels, bool *bgra);
+VkResult pokopia_live_present_prompt_flush(PokopiaLivePresent *live);
 
 /* The caller supplies a completed render serial belonging to this image, an
  * exclusive single-sample 2D color image with TRANSFER_SRC usage. The stages

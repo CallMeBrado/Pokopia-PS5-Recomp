@@ -365,6 +365,37 @@ VkResult pokopia_live_present_notice_pixels(PokopiaLivePresent *live, uint32_t w
     return VK_SUCCESS;
 }
 
+VkResult pokopia_live_present_prompt_pixels(PokopiaLivePresent *live, uint32_t width, uint32_t height,
+    uint8_t **pixels, bool *bgra)
+{
+    if (!live || !live->present || !pixels || !bgra || !width || !height || width > live->present->extent.width ||
+        height > live->present->extent.height)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if (!live->prompt_pixels) {
+        const VkResult result = open_panel(live, (VkDeviceSize)width * height * 4, &live->prompt_buffer,
+            &live->prompt_memory, &live->prompt_pixels, &live->prompt_coherent);
+        if (result != VK_SUCCESS)
+            return result;
+        live->prompt_width = width;
+        live->prompt_height = height;
+    } else if (live->prompt_width != width || live->prompt_height != height) {
+        return VK_ERROR_INITIALIZATION_FAILED; /* sized once */
+    }
+    *pixels = live->prompt_pixels;
+    *bgra = live->present->format == VK_FORMAT_B8G8R8A8_UNORM || live->present->format == VK_FORMAT_B8G8R8A8_SRGB;
+    return VK_SUCCESS;
+}
+
+VkResult pokopia_live_present_prompt_flush(PokopiaLivePresent *live)
+{
+    if (!live || !live->prompt_pixels || live->prompt_coherent)
+        return VK_SUCCESS;
+    const VkMappedMemoryRange range = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = live->prompt_memory, .size = VK_WHOLE_SIZE,
+    };
+    return vkFlushMappedMemoryRanges(live->present->device, 1, &range);
+}
+
 VkResult pokopia_live_present_notice_flush(PokopiaLivePresent *live)
 {
     if (!live || !live->notice_pixels || live->notice_coherent)
@@ -1168,6 +1199,11 @@ static void record_panels(PokopiaLivePresent *live, VkCommandBuffer command, VkI
         record_panel_at(command, image, live->notice_buffer, 0,
             (int32_t)(present->extent.width - live->notice_width) / 2,
             (int32_t)(present->extent.height * 40 / 2160), live->notice_width, live->notice_height);
+    if (live->prompt_visible && live->prompt_buffer && live->prompt_width <= present->extent.width &&
+        live->prompt_height <= present->extent.height)
+        record_panel_at(command, image, live->prompt_buffer, 0,
+            (int32_t)(present->extent.width - live->prompt_width) / 2,
+            (int32_t)(present->extent.height - live->prompt_height) / 2, live->prompt_width, live->prompt_height);
     if (live->overlay_ready && !live->overlay_hidden)
         record_overlay(command, image, live->overlay_buffer);
     if (live->fps_ready && !live->fps_hidden) {

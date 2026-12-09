@@ -291,10 +291,81 @@ uint32_t pokopia_frame_limit_bits(void)
 }
 
 static uint64_t stat_now_ns(void);
+#if defined(__PROSPERO__)
+/* 1.3.9: the save request prompt (telemetry.h). Opens when a new request arrives and neither Port settings nor the
+ * keyboard is up; like Port settings, the game sees a neutral pad while it is open and until the buttons that
+ * answered it are released. It takes input only once every button has been let go (a player mashing through
+ * dialogue does not answer it), starts on "Don't send", and the back button always means no. Its state belongs to
+ * pad_mutex; prompt_dirty asks the present loop to draw it. */
+static bool prompt_open, prompt_armed;
+static int prompt_choice;
+static long prompt_request;
+static unsigned prompt_seen_seq;
+static uint64_t prompt_since_ms, prompt_previous;
+static char prompt_message[sizeof pokopia_save_message];
+static atomic_bool prompt_dirty;
+
+/* Called with pad_mutex held, on the pad as the guest would see it. */
+static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
+{
+    const unsigned seq = __atomic_load_n(&pokopia_save_request_seq, __ATOMIC_ACQUIRE);
+    if (!prompt_open && seq != prompt_seen_seq && !menu_open && !menu_release_wait &&
+        !atomic_load_explicit(&osk_active, memory_order_acquire)) {
+        prompt_seen_seq = seq;
+        prompt_request = __atomic_load_n(&pokopia_save_request, __ATOMIC_ACQUIRE);
+        if (prompt_request > 0) {
+            memcpy(prompt_message, pokopia_save_message, sizeof prompt_message);
+            prompt_message[sizeof prompt_message - 1] = '\0';
+            prompt_open = true;
+            prompt_armed = false;
+            prompt_choice = 1;
+            prompt_since_ms = now_ms;
+            atomic_store_explicit(&prompt_dirty, true, memory_order_release);
+            fprintf(probe_log, "Save request %ld: asking the player\n", prompt_request);
+        }
+    }
+    if (!prompt_open)
+        return false;
+    const bool stick_left = pad->lx < -16000, stick_right = pad->lx > 16000;
+    const uint64_t now_buttons = pad->buttons | (stick_left ? POKOPIA_OSK_LEFT : 0) | (stick_right ? POKOPIA_OSK_RIGHT : 0);
+    if (!prompt_armed) {
+        if (!now_buttons && now_ms - prompt_since_ms >= 800)
+            prompt_armed = true;
+    } else {
+        const uint64_t pressed = now_buttons & ~prompt_previous;
+        int answer = -1;
+        if (pressed & (POKOPIA_OSK_LEFT | POKOPIA_OSK_RIGHT)) {
+            prompt_choice ^= 1;
+            atomic_store_explicit(&prompt_dirty, true, memory_order_release);
+        } else if (pressed & POKOPIA_OSK_A) {
+            answer = prompt_choice == 0;
+        } else if (pressed & POKOPIA_OSK_B) {
+            answer = 0;
+        }
+        if (answer >= 0) {
+            prompt_open = false;
+            menu_release_wait = true; /* the game sees nothing until these buttons are let go */
+            pokopia_save_request_answer(prompt_request, answer);
+            fprintf(probe_log, "Save request %ld: the player said %s\n", prompt_request, answer ? "yes" : "no");
+            atomic_store_explicit(&prompt_dirty, true, memory_order_release);
+        }
+    }
+    prompt_previous = now_buttons;
+    return prompt_open;
+}
+#endif
+
 /* Called with pad_mutex held, on the pad as the guest would see it. */
 static void port_menu_pad(HznHidPad *pad)
 {
     const uint64_t now_ms = stat_now_ns() / 1000000;
+#if defined(__PROSPERO__)
+    if (save_prompt_pad(pad, now_ms)) {
+        pad->buttons = 0;
+        pad->lx = pad->ly = pad->rx = pad->ry = 0;
+        return;
+    }
+#endif
     if (!menu_open && !atomic_load_explicit(&osk_active, memory_order_acquire)) {
         if (!menu_release_wait && (pad->buttons & POKOPIA_OSK_MINUS)) {
             if (!menu_touch_since_ms) {
@@ -4634,6 +4705,28 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         }
         if (live_output.notice_visible && now_ms > notice_until_ms)
             live_output.notice_visible = false;
+    }
+    if (atomic_exchange_explicit(&prompt_dirty, false, memory_order_acq_rel) && live_output.present) {
+        /* 1.3.9: the save request prompt (save_prompt_pad), centred over the game. */
+        pthread_mutex_lock(&pad_mutex);
+        const bool open = prompt_open;
+        const int choice = prompt_choice;
+        char message[sizeof prompt_message];
+        memcpy(message, prompt_message, sizeof message);
+        pthread_mutex_unlock(&pad_mutex);
+        uint8_t *prompt_pixels = NULL;
+        bool prompt_bgra = false;
+        const uint32_t prompt_w = live_output.present->extent.width * 1400 / 3840;
+        const uint32_t prompt_h = prompt_w * 600 / 1400;
+        if (open && pokopia_live_present_prompt_pixels(&live_output, prompt_w, prompt_h, &prompt_pixels, &prompt_bgra) ==
+                        VK_SUCCESS) {
+            pokopia_save_prompt_draw(message, choice, pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS, prompt_pixels,
+                                     prompt_w, prompt_h, prompt_bgra);
+            pokopia_live_present_prompt_flush(&live_output);
+            live_output.prompt_visible = true;
+        } else {
+            live_output.prompt_visible = false;
+        }
     }
     {
         /* R96: "PlayStation Edition" under the logo while the title screen's logo

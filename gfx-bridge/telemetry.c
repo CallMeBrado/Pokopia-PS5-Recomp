@@ -16,8 +16,10 @@
 
 #include "game_capture.h"
 #include "port_settings.h"
+#include "../horizon/save_profile.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -521,9 +523,12 @@ static void note_notice(const char *answer)
     __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
 }
 
+static void note_save_request(const char *answer);
+
 static void note_live(const char *answer)
 {
     note_notice(answer);
+    note_save_request(answer);
     const char *live = strstr(answer, "\"live\":");
     const long value = live ? strtol(live + 7, NULL, 10) : 0;
     if (value >= 1 && value <= 10) {
@@ -611,7 +616,7 @@ static bool check_update(void)
 
 static void poll_live(void)
 {
-    char body[160], answer[512];
+    char body[160], answer[1024];
     const int n = snprintf(body, sizeof body, "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"%s\"}",
                            install_id, session_id);
     if (n > 0 && (size_t)n < sizeof body &&
@@ -707,6 +712,276 @@ static void send_screenshot(void)
     __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
 }
 
+/* --- save requests (docs/TELEMETRY.md "Save requests") -----------------------------------------------------
+ * The maintainer asks one install for its save on the dashboard; the server's answers then carry "save_request":N
+ * and "save_message". The player is asked once per request (the answer is kept in SAVE_REQUEST_FILE, so a later
+ * run neither asks again nor, after a no, sends anything). On yes, this thread sends <save root>/account as a tar,
+ * zlib-compressed, in parts of at most SAVE_PART bytes; a run that could not finish sends it again next time. */
+#define SAVE_REQUEST_FILE "/data/pokopia/save-request.txt"
+enum { SAVE_PART = 1000 * 1000, SAVE_MAX = 48 << 20 };
+volatile long pokopia_save_request;
+char pokopia_save_message[208];
+volatile unsigned pokopia_save_request_seq;
+static volatile long save_pending_yes, save_pending_no; /* answered this run, not yet done on the server */
+static long save_file_id;                               /* the request SAVE_REQUEST_FILE answers */
+static char save_file_answer[8];                        /* "yes", "no" or "sent" */
+static volatile int save_file_loaded;
+
+static void show_notice(const char *text)
+{
+    snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s", text);
+    __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+}
+
+static void save_file_load(void)
+{
+    if (save_file_loaded)
+        return;
+    save_file_loaded = 1;
+    FILE *file = fopen(SAVE_REQUEST_FILE, "r");
+    if (!file)
+        return;
+    char answer[8] = "";
+    long id = 0;
+    if (fscanf(file, "%ld %7s", &id, answer) == 2 && id > 0) {
+        save_file_id = id;
+        snprintf(save_file_answer, sizeof save_file_answer, "%s", answer);
+    }
+    fclose(file);
+}
+
+static void save_file_write(long id, const char *answer)
+{
+    save_file_id = id;
+    snprintf(save_file_answer, sizeof save_file_answer, "%s", answer);
+    FILE *file = fopen(SAVE_REQUEST_FILE, "w");
+    if (file) {
+        fprintf(file, "%ld %s\n", id, answer);
+        fclose(file);
+    }
+}
+
+static void note_save_request(const char *answer)
+{
+    const char *at = strstr(answer, "\"save_request\":");
+    const long id = at ? strtol(at + 15, NULL, 10) : 0;
+    if (id <= 0)
+        return;
+    save_file_load();
+    if (id == save_file_id) { /* answered already: send what is still owed, never ask again */
+        if (!strcmp(save_file_answer, "yes"))
+            save_pending_yes = id;
+        else if (!strcmp(save_file_answer, "no"))
+            save_pending_no = id;
+        return;
+    }
+    if (id == pokopia_save_request)
+        return; /* being asked now */
+    char message[sizeof pokopia_save_message];
+    if (!json_string(answer, "save_message", message, sizeof message) || !message[0])
+        snprintf(message, sizeof message, "The developer would like a copy of your save to fix a bug.");
+    for (char *p = message; *p; ++p)
+        if (*p == '\n')
+            *p = ' ';
+    memcpy(pokopia_save_message, message, sizeof message);
+    __atomic_store_n(&pokopia_save_request, id, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&pokopia_save_request_seq, 1, __ATOMIC_RELEASE);
+}
+
+void pokopia_save_request_answer(long request, int yes)
+{
+    if (request <= 0)
+        return;
+    save_file_load();
+    save_file_write(request, yes ? "yes" : "no");
+    if (yes) {
+        save_pending_yes = request;
+        show_notice("Thank you! Sending your save...");
+    } else {
+        save_pending_no = request;
+    }
+}
+
+/* The save as a tar (account/... entries), files read whole. */
+typedef struct {
+    unsigned char *data;
+    size_t size, room;
+    unsigned files;
+    bool failed;
+} SaveTar;
+
+static void tar_put(SaveTar *t, const void *data, size_t size)
+{
+    if (t->failed)
+        return;
+    if (t->size + size > t->room) {
+        size_t room = t->room ? t->room : (1u << 20);
+        while (room < t->size + size)
+            room *= 2;
+        unsigned char *grown = room <= SAVE_MAX ? realloc(t->data, room) : NULL;
+        if (!grown) {
+            t->failed = true;
+            return;
+        }
+        t->data = grown;
+        t->room = room;
+    }
+    memcpy(t->data + t->size, data, size);
+    t->size += size;
+}
+
+static void tar_header(SaveTar *t, const char *name, size_t size, bool directory)
+{
+    unsigned char h[512] = {0};
+    if (strlen(name) >= 100) {
+        t->failed = true;
+        return;
+    }
+    memcpy(h, name, strlen(name));
+    snprintf((char *)h + 100, 8, "%07o", directory ? 0755 : 0644);
+    snprintf((char *)h + 108, 8, "%07o", 0);
+    snprintf((char *)h + 116, 8, "%07o", 0);
+    snprintf((char *)h + 124, 12, "%011lo", (unsigned long)size);
+    snprintf((char *)h + 136, 12, "%011lo", (unsigned long)time(NULL));
+    memset(h + 148, ' ', 8);
+    h[156] = directory ? '5' : '0';
+    memcpy(h + 257, "ustar", 6);
+    memcpy(h + 263, "00", 2);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; ++i)
+        sum += h[i];
+    snprintf((char *)h + 148, 8, "%06o", sum);
+    h[155] = ' ';
+    tar_put(t, h, sizeof h);
+}
+
+static void tar_folder(SaveTar *t, const char *path, const char *name, int depth)
+{
+    DIR *dir = depth < 6 ? opendir(path) : NULL;
+    if (!dir)
+        return;
+    tar_header(t, name, 0, true);
+    struct dirent *entry;
+    while (!t->failed && (entry = readdir(dir))) {
+        if (entry->d_name[0] == '.')
+            continue;
+        char child[512], child_name[256];
+        snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
+        snprintf(child_name, sizeof child_name, "%s/%s", name, entry->d_name);
+        struct stat st;
+        if (stat(child, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            tar_folder(t, child, child_name, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > SAVE_MAX)
+            continue;
+        const int fd = open(child, O_RDONLY);
+        if (fd < 0)
+            continue;
+        const size_t size = (size_t)st.st_size;
+        tar_header(t, child_name, size, false);
+        size_t done = 0;
+        if (!t->failed && t->size + size + 512 <= SAVE_MAX) {
+            while (done < size) {
+                unsigned char block[65536];
+                const ssize_t got = pread(fd, block, size - done < sizeof block ? size - done : sizeof block, (off_t)done);
+                if (got <= 0)
+                    break;
+                tar_put(t, block, (size_t)got);
+                done += (size_t)got;
+            }
+        }
+        close(fd);
+        if (done != size) {
+            t->failed = true;
+            break;
+        }
+        static const unsigned char zeros[512];
+        tar_put(t, zeros, (512 - size % 512) % 512);
+        ++t->files;
+    }
+    closedir(dir);
+}
+
+/* True once the server has the whole save (or no longer wants it). */
+static bool send_save(long request)
+{
+#if defined(__PROSPERO__)
+    char account[256];
+    snprintf(account, sizeof account, "%s/account", pokopia_save_root());
+    SaveTar t = {0};
+    tar_folder(&t, account, "account", 0);
+    static const unsigned char end[1024];
+    tar_put(&t, end, sizeof end);
+    if (t.failed || !t.files) {
+        free(t.data);
+        return false;
+    }
+    unsigned long packed_size = t.size + t.size / 100 + 1024;
+    unsigned char *packed = malloc(packed_size);
+    const bool compressed = packed && compress2(packed, &packed_size, t.data, t.size, 6) == 0;
+    free(t.data);
+    if (!compressed) {
+        free(packed);
+        return false;
+    }
+    const unsigned parts = (unsigned)((packed_size + SAVE_PART - 1) / SAVE_PART);
+    bool ok = parts > 0;
+    for (unsigned part = 0; ok && part < parts; ++part) {
+        char target[256], answer[256] = "";
+        snprintf(target, sizeof target, "/api/v1/save?project=" PROJECT "&install=%s&session=%s&request=%ld&part=%u&parts=%u",
+                 install_id, session_id, request, part, parts);
+        const size_t offset = (size_t)part * SAVE_PART;
+        const size_t size = packed_size - offset < SAVE_PART ? packed_size - offset : SAVE_PART;
+        ok = http_post(target, "application/octet-stream", packed + offset, size, 20000, answer, sizeof answer);
+        if (!ok && strstr(answer, " 404 ")) { /* the request was withdrawn */
+            free(packed);
+            return true;
+        }
+    }
+    free(packed);
+    return ok;
+#else
+    (void)request;
+    return true;
+#endif
+}
+
+static void save_requests_step(void)
+{
+    const long no = save_pending_no;
+    if (no) {
+        char body[200];
+        const int n = snprintf(body, sizeof body,
+                               "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"request\":%ld,\"answer\":\"no\"}",
+                               install_id, no);
+        if (n > 0 && (size_t)n < sizeof body &&
+            http_post("/api/v1/save-answer", "application/json", body, (size_t)n, 6000, NULL, 0))
+            __atomic_compare_exchange_n(&save_pending_no, &(long){no}, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    const long yes = save_pending_yes;
+    if (yes) {
+        static long tried_id;
+        static unsigned tries;
+        if (tried_id != yes) {
+            tried_id = yes;
+            tries = 0;
+        }
+        if (tries >= 3)
+            return; /* again on the next run */
+        ++tries;
+        if (send_save(yes)) {
+            save_file_write(yes, "sent");
+            __atomic_compare_exchange_n(&save_pending_yes, &(long){yes}, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            show_notice("Your save was sent. Thank you for helping!");
+        } else if (tries >= 3) {
+            show_notice("Could not send your save. It will try again next time you play.");
+        }
+    }
+}
+
 static void *telemetry_main(void *unused)
 {
     describe_console();
@@ -744,6 +1019,8 @@ static void *telemetry_main(void *unused)
             }
             next_update = now + (server_ip && check_update() ? 1800 : 120);
         }
+        if (reporting && server_ip && !stop_reason && (save_pending_yes || save_pending_no))
+            save_requests_step();
         if (pokopia_telemetry_frames && !first_frame)
             first_frame = now;
         if (reporting && server_ip && shot_every && first_frame && !stop_reason &&

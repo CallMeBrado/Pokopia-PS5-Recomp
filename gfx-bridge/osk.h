@@ -78,6 +78,10 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
 void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
 /* A notice band (width x height, for the top of the screen), text in ASCII. */
 void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
+/* 1.3.9: the save request prompt (telemetry.h): the maintainer's message and two buttons, "Send my save" (choice 0)
+ * and "Don't send" (choice 1, the one selected first). cross: Cross is the confirm button. */
+void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8_t *pixels, unsigned width,
+                              unsigned height, bool bgra);
 
 /* The first-launch setup screen (gfx-bridge/setup_screen.c), drawn full screen. */
 typedef struct {
