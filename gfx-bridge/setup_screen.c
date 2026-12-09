@@ -22,6 +22,9 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Only the store title has the first-launch setup screen; a full title never calls pokopia_setup_run. */
+#ifdef POKOPIA_GAME_MODULE
+
 #ifndef POKOPIA_PORT_VERSION
 #define POKOPIA_PORT_VERSION "dev"
 #endif
@@ -351,3 +354,5 @@ bool pokopia_setup_run(FILE *log)
     note(starting ? "starting the game" : "leaving the setup screen");
     return starting;
 }
+
+#endif /* POKOPIA_GAME_MODULE */

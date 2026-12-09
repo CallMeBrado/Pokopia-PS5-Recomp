@@ -65,6 +65,11 @@ DOWNLOADS = {
                "170493047c51608e570dd081b57e4a1b80b665e54a9b6fdaa071df95a4674258", "PokopiaRecomp-0.1.1-win64.zip"),
     "upstream": ("https://github.com/drakolordx7/switch2-recomp/archive/refs/tags/v0.2.0.tar.gz",
                  "396728c6027c09540afaaf95690228d4b0ce19fcafa6e54bfa33487072b21668", "switch2-recomp-0.2.0.tar.gz"),
+    # 227 translated shaders the game builds while it runs (the console dumped them as missing), so the dump scan
+    # cannot find them; the store release's port/shaders pack has them too. Without them a full title draws the
+    # world white with black objects (issue #6).
+    "extra_shaders": ("https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/download/extra-shaders-1/extra-shaders-1.zip",
+                      "6a3fcd7836e7782f23e355cdc05c3e22683c8c522d3326169542b79a47f8fba3", "extra-shaders-1.zip"),
     "ufs2tool": ("https://github.com/SvenGDK/UFS2Tool/releases/download/v4.1/win-x64-selfcontained.zip",
                  "e772e1bbef2609c1afb19ae9d5acccc0b62770c88a3494bca525e4116846628b", "UFS2Tool-4.1-win-x64.zip"),
 }
@@ -480,6 +485,7 @@ class Builder:
     def shaders(self):
         if self.is_done("shaders"):
             return
+        (self.done_dir / "extra-shaders-1").unlink(missing_ok=True)   # a new pack needs them added again
         if self.shader_pack:
             pack = self.work / "shaders"
             pack.mkdir(parents=True, exist_ok=True)
@@ -533,6 +539,73 @@ class Builder:
             shutil.rmtree(spirv, ignore_errors=True)
             shutil.rmtree(corpus, ignore_errors=True)
         self.mark("shaders")
+
+    def extra_shaders(self):
+        """Append the shaders of the extra-shaders pack that the game's own pack lacks (entries copied as they are,
+        4-aligned). Its own step, so a build that packed its shaders before this existed gets them on resume."""
+        if self.is_done("extra-shaders-1"):
+            return
+        progress("shaders", 0, 1, "Adding the shaders the game builds while it runs")
+        dest = self.cache / "extra-shaders-1"
+        if not (dest / "shaders/results.tsv").is_file():
+            shutil.rmtree(dest, ignore_errors=True)
+            with zipfile.ZipFile(self.fetch("extra_shaders")) as z:
+                z.extractall(dest)
+        pack = self.work / "shaders"
+
+        def index(path):
+            with open(path, encoding="utf-8") as f:
+                header = f.readline().rstrip("\n").split("\t")
+                return header, [line.rstrip("\n").split("\t") for line in f if line.strip()]
+        header, rows = index(pack / "results.tsv")
+        have = {r[0] for r in rows}
+        x_header, x_rows = index(dest / "shaders/results.tsv")
+        x = {name: i for i, name in enumerate(x_header)}
+        if "spv_zbytes" not in header or "spv_zbytes" not in x:
+            raise Fail("The shader packs are not both compressed; build the shaders again.")
+        for name in ("shaders.spvpack", "results.tsv"):
+            if os.stat(pack / name).st_nlink > 1:   # hard-linked (--shader-pack, a title folder): append to our own copy
+                tmp = pack / (name + ".own")
+                shutil.copy2(pack / name, tmp)
+                os.replace(tmp, pack / name)
+        added = []
+        with open(dest / "shaders/shaders.spvpack", "rb") as source, open(pack / "shaders.spvpack", "ab") as out:
+            offset = out.seek(0, os.SEEK_END)
+            if offset % 4:
+                out.write(b"\0" * (-offset % 4))
+                offset += -offset % 4
+            for row in x_rows:
+                if row[0] in have:
+                    continue
+                stored = int(row[x["spv_zbytes"]])
+                stored += -stored % 4
+                source.seek(int(row[x["spv_offset"]]))
+                blob = source.read(stored)
+                if len(blob) != stored:
+                    raise Fail(f"extra-shaders-1.zip: shader {row[0]} is cut short; delete {dest} and run again.")
+                out.write(blob)
+                fields = {name: row[i] for i, name in enumerate(x_header) if i < len(row)}
+                fields["spv_offset"] = str(offset)
+                added.append("\t".join(fields.get(name, "") for name in header))
+                offset += stored
+        if added:   # the index last: an entry is listed only once its bytes are in the pack
+            with open(pack / "results.tsv", "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                ends_in_newline = f.read(1) == b"\n"
+            with open(pack / "results.tsv", "a", encoding="utf-8", newline="\n") as f:
+                f.write(("" if ends_in_newline else "\n") + "\n".join(added) + "\n")
+        say("log", f"Added {len(added)} shaders the game builds while it runs ({len(x_rows) - len(added)} were found already)")
+        # A title folder from an earlier run holds its own copy of the pack when it could not hard-link it.
+        title_shaders = self.out / TITLE_ID / "shaders"
+        for name in ("shaders.spvpack", "results.tsv") if title_shaders.is_dir() else ():
+            target = title_shaders / name
+            if target.exists() and not os.path.samefile(target, pack / name):
+                target.unlink()
+                try:
+                    os.link(pack / name, target)
+                except OSError:
+                    shutil.copy2(pack / name, target)
+        self.mark("extra-shaders-1")
 
     # --- build --------------------------------------------------------------------------------
     def build(self):
@@ -817,6 +890,7 @@ class Builder:
         self.lift()
         self.generate()
         self.shaders()
+        self.extra_shaders()
         self.build()
         outputs = []
         if "store" in self.formats:

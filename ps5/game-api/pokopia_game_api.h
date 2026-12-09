@@ -109,6 +109,10 @@ extern const PokopiaGameExports *pokopia_game;
 /* Folder with the game package's modules/, shaders/ and optional romfs/ (runtime side). */
 extern const char *pokopia_game_dir;
 
+/* The port's own files in a store title (pokopia-game.elf, shaders/). Not in a full title: the runtime then
+ * falls back to the game folder's shaders/. */
+#define POKOPIA_PORT_DIR "/app0/port"
+
 #ifdef POKOPIA_GAME_MODULE
 /* Where the store's folder setup puts game packages: one folder per package,
  * each with pokopia-game.elf, modules/, shaders/ and optionally romfs/. */
@@ -137,7 +141,6 @@ bool pokopia_game_load(const char *path, char *error, size_t error_size);
 /* The game module that ships with the store release (no PC builder needed). It runs
  * on the player's own dump files, put in POKOPIA_GAME_PACKAGE_ROOT by RecompStore's
  * "Your game files" slots or by FTP: exefs/ (the update's plain NSOs) and romfs/. */
-#define POKOPIA_PORT_DIR "/app0/port"
 /* Set by pokopia_game_boot when the shipped module is used: the folders holding the
  * player's exefs (module images come from its NSOs, not modules/*.bin) and romfs.
  * NULL with a builder-made package. */
