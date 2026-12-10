@@ -5918,6 +5918,26 @@ static bool init_clock_service(HznTime *time)
             !pokopia_boot_sample_clocks(&clock_config.tick_ns, &clock_config.utc_ns))
             return false;
         memcpy(clock_config.source_id, source, sizeof source);
+#if defined(__PROSPERO__)
+        {
+            /* The console's time zone (System Settings > Date and Time), so the game's clock is local
+             * time (GitHub issue #7). Param 4 is the zone's offset from UTC in minutes, 5 whether summer time
+             * is on (one hour more). Anything outside UTC-12..UTC+14 is ignored: UTC, as before. */
+            extern int sceSystemServiceParamGetInt(int id, int32_t *value);
+            int32_t zone = 0, summer = 0;
+            const int zone_result = sceSystemServiceParamGetInt(4, &zone);
+            const int summer_result = sceSystemServiceParamGetInt(5, &summer);
+            const int32_t minutes = zone + (summer_result == 0 && summer ? 60 : 0);
+            const bool usable = zone_result == 0 && minutes >= -12 * 60 && minutes <= 14 * 60;
+            if (usable)
+                hzn_time_set_local_offset(minutes * 60, summer_result == 0 && summer != 0);
+            fprintf(probe_log, "Time zone: param %d (%#x), summer time %d (%#x): %s UTC%c%d:%02d\n", zone,
+                    (unsigned)zone_result, summer, (unsigned)summer_result, usable ? "local time is" : "kept",
+                    usable && minutes < 0 ? '-' : '+', usable ? (minutes < 0 ? -minutes : minutes) / 60 : 0,
+                    usable ? (minutes < 0 ? -minutes : minutes) % 60 : 0);
+            fflush(probe_log);
+        }
+#endif
         clock_config.opaque = &shared_clock;
         clock_config.copy_shared_read = copy_shared_read_handle;
         clock_config.write_guest = write_guest;

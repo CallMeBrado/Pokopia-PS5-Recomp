@@ -47,6 +47,10 @@ typedef struct {
 /* Initialize the backing page before any guest mapping is exposed. */
 bool hzn_time_init_page(void *page, size_t size, const HznTimeConfig *config);
 
+/* GitHub issue #7: the console's offset from UTC (time zone plus summer time), in seconds, used by every time-zone
+ * conversion (the device's rule and loaded rules alike). 0 until set: conversions are then UTC, as before. */
+void hzn_time_set_local_offset(int32_t seconds, bool summer_time);
+
 /* One instance per time:u session. The caller serializes session dispatch. */
 bool hzn_time_init(HznTime *time, const HznTimeConfig *config);
 HznTimeReply hzn_time_send_sync(HznTime *time, void *tls, size_t size);

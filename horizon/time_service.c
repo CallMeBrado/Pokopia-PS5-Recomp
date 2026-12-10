@@ -56,8 +56,20 @@ typedef struct {
 _Static_assert(sizeof(CalendarTime) == 8 && offsetof(CalendarResult, weekday) == 8, "calendar time ABI");
 _Static_assert(sizeof(CalendarResult) == 0x20, "calendar reply ABI");
 
+/* The console's time zone (hzn_time_set_local_offset): calendar times are local, POSIX times UTC. Before this
+ * everything converted as UTC, so the game's day and night and its timers ran hours off (GitHub issue #7). */
+static int32_t local_offset_sec;
+static bool local_summer_time;
+
+void hzn_time_set_local_offset(int32_t seconds, bool summer_time)
+{
+    local_offset_sec = seconds;
+    local_summer_time = summer_time;
+}
+
 static bool utc_calendar(int64_t posix, CalendarResult *out)
 {
+    posix += local_offset_sec;
     int64_t days = posix / SECONDS_PER_DAY;
     int64_t seconds = posix % SECONDS_PER_DAY;
     if (seconds < 0) {
@@ -88,7 +100,11 @@ static bool utc_calendar(int64_t posix, CalendarResult *out)
         .weekday = (uint32_t)(weekday < 0 ? weekday + 7 : weekday),
         .yearday = (uint32_t)(days_before_month[month - 1] + day - 1 + (leap && month > 2)),
         .abbreviation = "UTC",
+        .is_dst = local_summer_time,
+        .utc_offset = local_offset_sec,
     };
+    if (local_offset_sec)
+        memcpy(out->abbreviation, "LOCAL", 6);
     return true;
 }
 
@@ -105,7 +121,7 @@ static bool utc_posix(const CalendarTime *time, int64_t *posix)
     const int64_t march_day = (153 * march_month + 2) / 5 + time->day - 1;
     const int64_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + march_day;
     const int64_t days = era * 146097 + day_of_era - 719468;
-    *posix = days * SECONDS_PER_DAY + time->hour * 3600 + time->minute * 60 + time->second;
+    *posix = days * SECONDS_PER_DAY + time->hour * 3600 + time->minute * 60 + time->second - local_offset_sec;
     return true;
 }
 
