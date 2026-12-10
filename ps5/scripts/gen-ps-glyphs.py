@@ -85,8 +85,42 @@ def disc(w, h, symbol):
         for dy in (-8, 0, 8):
             d.rounded_rectangle((cx - 13 * s, cy + (dy - 2) * s, cx + 13 * s, cy + (dy + 2) * s), radius=2 * s, fill=INK)
     elif symbol == "touchpad":
-        d.rounded_rectangle((cx - 16 * s, cy - 10 * s, cx + 16 * s, cy + 10 * s), radius=4 * s, outline=INK,
-                            width=int(4 * s))
+        # rounded trapezoid, wider at the top like the DualSense touch pad (by bluegaterune, issue #8)
+        top_half_w = 17.5 * s
+        bot_half_w = 13.0 * s
+        top_y = cy - 8.5 * s
+        bot_y = cy + 8.5 * s
+        rad = 3.0 * s
+        stroke_w = int(4 * s)
+
+        quad = [
+            np.array([cx - top_half_w, top_y], dtype=float),
+            np.array([cx + top_half_w, top_y], dtype=float),
+            np.array([cx + bot_half_w, bot_y], dtype=float),
+            np.array([cx - bot_half_w, bot_y], dtype=float),
+        ]
+        poly_pts = []
+        for i in range(4):
+            prev_pt = quad[(i - 1) % 4]
+            curr_pt = quad[i]
+            next_pt = quad[(i + 1) % 4]
+            v1 = prev_pt - curr_pt
+            v2 = next_pt - curr_pt
+            u1 = v1 / np.linalg.norm(v1)
+            u2 = v2 / np.linalg.norm(v2)
+            max_r = min(np.linalg.norm(v1) * 0.45, np.linalg.norm(v2) * 0.45, rad)
+            a_start = curr_pt + u1 * max_r
+            a_end = curr_pt + u2 * max_r
+            for t in np.linspace(0, 1, 10):
+                pt = ((1 - t) ** 2) * a_start + 2 * (1 - t) * t * curr_pt + (t ** 2) * a_end
+                poly_pts.append(tuple(pt))
+
+        rj = stroke_w / 2.0
+        for i in range(len(poly_pts)):
+            x_a, y_a = poly_pts[i]
+            x_b, y_b = poly_pts[(i + 1) % len(poly_pts)]
+            d.line((x_a, y_a, x_b, y_b), fill=INK, width=stroke_w)
+            d.ellipse((x_a - rj, y_a - rj, x_a + rj, y_a + rj), fill=INK)
     return img.resize((w, h), Image.LANCZOS)
 
 
