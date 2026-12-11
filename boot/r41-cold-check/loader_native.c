@@ -247,6 +247,10 @@ static pthread_mutex_t pad_mutex = PTHREAD_MUTEX_INITIALIZER;
 static PokopiaMenu port_menu;
 static bool menu_open, menu_release_wait;
 static uint64_t menu_touch_since_ms, menu_previous;
+/* 1.3.14: the touch pad reaches the game only as a tap, after it is let go (under a second), so holding it for
+ * Port settings no longer opens the game's camera first. The tap is shown to the game for this long. */
+static uint64_t touch_tap_until_ms;
+enum { TOUCH_TAP_MS = 120 };
 static atomic_bool menu_dirty;
 static atomic_flag port_settings_loaded = ATOMIC_FLAG_INIT;
 
@@ -380,9 +384,17 @@ static void port_menu_pad(HznHidPad *pad)
                 atomic_store_explicit(&menu_dirty, true, memory_order_release);
                 fprintf(probe_log, "Port menu opened\n");
             }
+            if (!menu_open)
+                pad->buttons &= ~(uint64_t)POKOPIA_OSK_MINUS; /* held back until it turns out to be a tap */
         } else {
+            if (menu_touch_since_ms && !menu_release_wait)
+                touch_tap_until_ms = now_ms + TOUCH_TAP_MS; /* let go within a second: a tap for the game */
             menu_touch_since_ms = 0;
         }
+        if (!menu_open && now_ms < touch_tap_until_ms)
+            pad->buttons |= POKOPIA_OSK_MINUS;
+    } else {
+        menu_touch_since_ms = touch_tap_until_ms = 0;
     }
     if (menu_open) {
         bool changed = false;

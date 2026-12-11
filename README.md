@@ -122,8 +122,8 @@ Photos saved with "Save to Console Album" in the game go to the PS5's Media Gall
 
 ## Port settings
 
-Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
-settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
+Hold the DualSense touchpad for about one second to open **Port settings**; the game doesn't see the
+hold. A quick tap goes to the game when you let go (the camera, for example). The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
 for confirm, set the controller speaker's volume (or turn it off) and the vibration strength, adjust the frame limit and upscaler, turn frame generation on or off, pick the render resolution, toggle the FPS and
 debug overlays, turn online Link Play and anonymous reports on or off, and install DLC. A new render
 resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
