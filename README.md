@@ -20,8 +20,11 @@ homebrew title from your own copy of the game. See [LEGAL.md](LEGAL.md).
   60 FPS cap is shown as 120 and the 30 FPS cap as 60. It needs FSR 1 and a display at least twice as fast
   as the cap, and pauses on loading screens so they stay quick.
 - **One save per PS5 profile**, and photos from the game's album saved to the PS5's **Media Gallery**.
-- **DualSense controls** with rumble, PlayStation button prompts, and a light bar that changes color
-  during supported Pokémon conversations. Text entry uses an on-screen keyboard.
+- **DualSense controls** with rumble (High, Medium or Low), PlayStation button prompts, and a light bar
+  that changes color during supported Pokémon conversations. Text entry uses an on-screen keyboard.
+- **Pokémon sounds on the DualSense speaker**: a Pokémon's cry when you talk to it, the chime when you
+  start talking, and the call when a Pokémon wants your attention play from the controller instead of the
+  TV. Volume or Off in Port settings.
 - **FSR 1 or bilinear upscaling**, adjustable FSR sharpness, and optional FPS and debug overlays.
 - **Online Link Play**: visit and host islands over the internet, with other PS5 players and with
   [Recompia](https://github.com/Dittobyte/Recompia) players on PC (see [Link Play online](#link-play-online)).
@@ -121,7 +124,7 @@ Photos saved with "Save to Console Album" in the game go to the PS5's Media Gall
 
 Hold the DualSense touchpad for about one second to open **Port settings**. A tap opens the game's
 settings. The port menu lets you switch between PlayStation and Nintendo prompts, use Circle or Cross
-for confirm, adjust the frame limit and upscaler, turn frame generation on or off, pick the render resolution, toggle the FPS and
+for confirm, set the controller speaker's volume (or turn it off) and the vibration strength, adjust the frame limit and upscaler, turn frame generation on or off, pick the render resolution, toggle the FPS and
 debug overlays, turn online Link Play and anonymous reports on or off, and install DLC. A new render
 resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.

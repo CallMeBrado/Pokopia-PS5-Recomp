@@ -255,6 +255,7 @@ static void apply_port_settings(const PokopiaSettings *values)
     const bool glyphs = values->prompts != pokopia_settings.prompts || values->confirm != pokopia_settings.confirm;
     pokopia_settings = *values;
     hzn_hid_ps4_swap_ab = values->confirm == POKOPIA_CONFIRM_CROSS;
+    hzn_hid_ps4_rumble_level = values->rumble;
     if (glyphs)
         atomic_fetch_add_explicit(&pokopia_glyph_generation, 1, memory_order_relaxed);
 }
@@ -271,6 +272,7 @@ static void port_settings_once(void)
     pokopia_settings_load(&loaded, PORT_SETTINGS_PATH);
     pokopia_settings = loaded;
     hzn_hid_ps4_swap_ab = loaded.confirm == POKOPIA_CONFIRM_CROSS;
+    hzn_hid_ps4_rumble_level = loaded.rumble;
 }
 
 /* R96: the game's frame limiter (0x710089df20) targets 60.0f / 1.0f frames a
@@ -2824,8 +2826,292 @@ static void uncapped_frame(Ctx *context)
         context->v[0].f[0] = dt * 60.0f > 0.125f ? dt * 60.0f : 0.125f;
 }
 
+/* 1.3.12: Pokémon sounds on the DualSense speaker (port menu: Controller speaker).
+ *
+ * The game mixes all sound itself in Koei Tecmo's KTSL2 engine and hands the port one finished stereo mix, so the
+ * sounds are picked out inside KTSL2:
+ * - The render thread mixes every playing sound in 0x7101233c80. At 0x710123587c (midhook) a sound's samples for the
+ *   10 ms block are ready: buffer at +0x38 (float -1..1 when +0x34 is 0, else integers at 16-bit scale), channels at
+ *   +0x174, frames at [sp+0x2c]. A routed sound is added to the controller's block and zeroed, so the TV mix leaves it
+ *   out. 0x7101233ba0 (entry) starts each block: the finished controller block goes to the ring.
+ * - Which render object plays what is known when the render thread builds a start command (0x71011aef48 /
+ *   0x71011aef84 / 0x71011aefcc, midhooks): slot = x20 + x27 * x21, render object at slot+0x20, sample header at
+ *   slot+0x28 and its sample id at header+8.
+ * - The game starts sounds through KTSL2's Play (0x7101189e40, entry; x1 = the request, its sound id at +4). The
+ *   "calling for attention" sound (0xfa284960) and the "talk to" chime (0x61767268) play a sample with their own id.
+ *   A Pokémon's cry is the call the game makes from 0x71000f19dc when you talk to it: a sound in that Pokémon's voice
+ *   bank that picks one of several samples, ~0.2 s later. Its record in the bank (0x368c88bd, size, then the id, 4)
+ *   lists the sample ids, so a worker finds the record once per sound (the scan is cached) and the samples it names
+ *   go to the controller for the next few seconds. The call for attention is looked up the same way, in case its
+ *   sample has an id of its own.
+ * The audio output (horizon/ps4-pcm-native.cpp) pulls the ring each 256-frame block into a PADSPK port. */
+extern uint64_t pokopia_boot_monotonic_ns(void);
+int32_t sceKernelQueryMemoryProtection(void *, void **, void **, int32_t *);
+
+enum {
+    PAD_RING = 1 << 14, PAD_BLOCK = 1024, PAD_OBJECTS = 32, PAD_SAMPLES = 64, PAD_RECORDS = 128, PAD_QUEUE = 32,
+};
+#define PAD_CALL_ID UINT32_C(0xfa284960)
+#define PAD_CHIME_ID UINT32_C(0x61767268)
+#define PAD_CRY_SITE UINT64_C(0x71000f19dc)
+
+static int16_t pad_ring[PAD_RING];
+static _Atomic uint32_t pad_ring_write, pad_ring_read;
+static _Atomic int pad_ring_sounding;
+/* render thread only */
+static float pad_block[PAD_BLOCK];
+static uint32_t pad_block_frames;
+static uint64_t pad_block_objects[16];
+static int pad_block_count;
+static uint64_t pad_objects[PAD_OBJECTS];
+/* sample ids of a recent cry, published by the worker: (sample, until) pairs */
+static _Atomic uint32_t pad_sample_id[PAD_SAMPLES];
+static _Atomic uint64_t pad_sample_until[PAD_SAMPLES];
+static _Atomic unsigned pad_sample_next;
+/* the worker: cry ids to look up, and the records found (event id -> record) */
+static _Atomic uint32_t pad_queue[PAD_QUEUE];
+static _Atomic unsigned pad_queue_write;
+static unsigned pad_queue_read;
+static uint32_t pad_record_id[PAD_RECORDS];
+static uint64_t pad_record_at[PAD_RECORDS];
+static unsigned pad_record_count;
+static pthread_t pad_worker_thread;
+static atomic_flag pad_worker_started = ATOMIC_FLAG_INIT;
+
+static bool pad_pointer(uint64_t p)
+{
+    return p >= (UINT64_C(0x70) << 32) && p < (UINT64_C(0x80) << 32) && !(p & 3);
+}
+
+/* the samples a bank record names (any word of it equal to a sample id is enough) go to the controller */
+static void pad_publish_record(uint64_t record)
+{
+    uint32_t size;
+    memcpy(&size, (const void *)(uintptr_t)(record - 4), 4);
+    size = size > 0x40 && size < 0x800 ? size : 0x300;
+    const uint64_t until = pokopia_boot_monotonic_ns() + UINT64_C(5000000000);
+    for (uint32_t off = 8; off + 4 <= size; off += 4) {
+        uint32_t word;
+        memcpy(&word, (const void *)(uintptr_t)(record + off), 4);
+        if (word < 0x10000 || word == 0x3f800000u || (word & 0xffff0000u) == 0x3f000000u || word == 0xffffffffu)
+            continue; /* sizes, offsets, counts and floats are not sample ids */
+        const unsigned k = atomic_fetch_add_explicit(&pad_sample_next, 1, memory_order_relaxed) % PAD_SAMPLES;
+        atomic_store_explicit(&pad_sample_until[k], 0, memory_order_relaxed);
+        atomic_store_explicit(&pad_sample_id[k], word, memory_order_relaxed);
+        atomic_store_explicit(&pad_sample_until[k], until, memory_order_release);
+    }
+}
+
+/* Finds a cry's record in the sound banks (the heap from 0x7880000000, readable regions only). */
+static uint64_t pad_find_record(uint32_t id)
+{
+    const uint64_t heap_end = POKOPIA_BOOT_HEAP_BASE + pokopia_boot_heap_size();
+    const uint64_t lo = UINT64_C(0x7880000000), hi = UINT64_C(0x78a0000000) < heap_end ? UINT64_C(0x78a0000000) : heap_end;
+    for (uint64_t region = lo; region < hi;) {
+        void *start = NULL, *end = NULL;
+        int32_t protection = 0;
+        if (sceKernelQueryMemoryProtection((void *)(uintptr_t)region, &start, &end, &protection) != 0 || !end ||
+            (uint64_t)(uintptr_t)end <= region) {
+            region = (region + 0x10000) & ~UINT64_C(0xffff);
+            continue;
+        }
+        const uint64_t from = region > (uint64_t)(uintptr_t)start ? region : (uint64_t)(uintptr_t)start;
+        const uint64_t to = (uint64_t)(uintptr_t)end < hi ? (uint64_t)(uintptr_t)end : hi;
+        region = (uint64_t)(uintptr_t)end;
+        if (!(protection & 1) || to - from < 0x400)
+            continue;
+        for (uint64_t at = (from + 0x10 + 3) & ~UINT64_C(3); at + 0x300 <= to; at += 4) {
+            if (*(const uint32_t *)(uintptr_t)at != id)
+                continue;
+            if (*(const uint32_t *)(uintptr_t)(at - 8) == 0x368c88bdu) /* a sound's record, not a reference to it */
+                return at;
+        }
+    }
+    return 0;
+}
+
+static void *pad_worker(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        while (pad_queue_read != atomic_load_explicit(&pad_queue_write, memory_order_acquire)) {
+            const uint32_t id = atomic_load_explicit(&pad_queue[pad_queue_read++ % PAD_QUEUE], memory_order_relaxed);
+            uint64_t record = 0;
+            bool known = false;
+            for (unsigned i = 0; i < pad_record_count; ++i)
+                if (pad_record_id[i] == id) {
+                    record = pad_record_at[i];
+                    known = true;
+                    break;
+                }
+            if (!known) {
+                record = pad_find_record(id);
+                const unsigned i = pad_record_count < PAD_RECORDS ? pad_record_count++ : id % PAD_RECORDS;
+                pad_record_id[i] = id; /* remembered even when not found, so it is not scanned again */
+                pad_record_at[i] = record;
+            }
+            if (record)
+                pad_publish_record(record);
+        }
+        nanosleep(&(struct timespec){.tv_nsec = 10000000L}, NULL);
+    }
+    return NULL;
+}
+
+/* Game thread, KTSL2 Play (0x7101189e40): a cry was started. */
+static void pad_sound_started(Ctx *context)
+{
+    if (!pokopia_settings.speaker_volume || !pad_pointer(context->x[1]))
+        return;
+    uint32_t id;
+    memcpy(&id, (const void *)(uintptr_t)(context->x[1] + 4), 4);
+    /* cries, and the call for attention (in case its sample has an id of its own) */
+    if (context->x[30] != PAD_CRY_SITE && id != PAD_CALL_ID)
+        return;
+    if (!atomic_flag_test_and_set(&pad_worker_started))
+        pthread_create(&pad_worker_thread, NULL, pad_worker, NULL);
+    atomic_store_explicit(&pad_queue[atomic_fetch_add_explicit(&pad_queue_write, 0, memory_order_relaxed) % PAD_QUEUE],
+                          id, memory_order_relaxed);
+    atomic_fetch_add_explicit(&pad_queue_write, 1, memory_order_release);
+}
+
+static bool pad_sample_routed(uint32_t sample)
+{
+    if (sample == PAD_CALL_ID || sample == PAD_CHIME_ID)
+        return true;
+    const uint64_t now = pokopia_boot_monotonic_ns();
+    for (int i = 0; i < PAD_SAMPLES; ++i)
+        if (atomic_load_explicit(&pad_sample_id[i], memory_order_relaxed) == sample &&
+            atomic_load_explicit(&pad_sample_until[i], memory_order_acquire) > now)
+            return true;
+    return false;
+}
+
+/* Render thread, a start command is being built: route (or stop routing) this slot's render object. */
+static void pad_slot_start(Ctx *context)
+{
+    const uint64_t stride = context->x[21];
+    const uint64_t slot = context->x[20] + context->x[27] * stride;
+    if (stride < 0x30 || stride > 0x400 || !pad_pointer(slot))
+        return;
+    uint64_t object, header;
+    memcpy(&object, (const void *)(uintptr_t)(slot + 0x20), 8);
+    memcpy(&header, (const void *)(uintptr_t)(slot + 0x28), 8);
+    uint32_t sample = 0;
+    if (pad_pointer(header))
+        memcpy(&sample, (const void *)(uintptr_t)(header + 8), 4);
+    const bool routed = pokopia_settings.speaker_volume && sample && pad_sample_routed(sample);
+    int free_index = -1;
+    for (int i = 0; i < PAD_OBJECTS; ++i) {
+        if (pad_objects[i] == object) {
+            if (!routed)
+                pad_objects[i] = 0;
+            return;
+        }
+        if (!pad_objects[i] && free_index < 0)
+            free_index = i;
+    }
+    if (routed && free_index >= 0 && object)
+        pad_objects[free_index] = object;
+}
+
+static void pad_ring_push(float value)
+{
+    const int32_t v = value > 32767.0f ? 32767 : value < -32768.0f ? -32768 : (int32_t)value;
+    const uint32_t w = atomic_load_explicit(&pad_ring_write, memory_order_relaxed);
+    pad_ring[w & (PAD_RING - 1)] = (int16_t)v;
+    atomic_store_explicit(&pad_ring_write, w + 1, memory_order_release);
+}
+
+/* Render thread: the controller block is finished (the next block starts, or a sound comes round again). */
+static void pad_block_commit(void)
+{
+    for (uint32_t f = 0; f < pad_block_frames; ++f) {
+        pad_ring_push(pad_block[f]);
+        pad_block[f] = 0.0f;
+    }
+    if (pad_block_frames)
+        atomic_store_explicit(&pad_ring_sounding, 1, memory_order_relaxed);
+    pad_block_frames = 0;
+    pad_block_count = 0;
+}
+
+/* Render thread, a sound's samples for this block are ready (0x710123587c). */
+static void pad_sound_block(Ctx *context)
+{
+    const uint64_t object = context->x[19];
+    if (!object)
+        return;
+    bool routed = false;
+    for (int i = 0; i < PAD_OBJECTS && !routed; ++i)
+        routed = pad_objects[i] == object;
+    const unsigned volume = pokopia_settings.speaker_volume;
+    if (!routed || !volume || !pad_pointer(object))
+        return;
+    const uint8_t *v = (const uint8_t *)(uintptr_t)object;
+    uint32_t frames, channels, format;
+    uint64_t buffer;
+    memcpy(&frames, (const void *)(uintptr_t)(context->x[31] + 0x2c), 4);
+    memcpy(&channels, v + 0x174, 4);
+    memcpy(&format, v + 0x34, 4);
+    memcpy(&buffer, v + 0x38, 8);
+    if (!frames || frames > PAD_BLOCK || !channels || channels > 8 || !pad_pointer(buffer))
+        return;
+    for (int i = 0; i < pad_block_count; ++i)
+        if (pad_block_objects[i] == object) {
+            pad_block_commit();
+            break;
+        }
+    if (pad_block_count < 16)
+        pad_block_objects[pad_block_count++] = object;
+    const float scale = (format == 0 ? 32767.0f : 1.0f) * (float)volume / (100.0f * (float)channels);
+    const float *floats = (const float *)(uintptr_t)buffer;
+    const int32_t *ints = (const int32_t *)(uintptr_t)buffer;
+    for (uint32_t f = 0; f < frames; ++f) {
+        float sum = 0.0f;
+        for (uint32_t c = 0; c < channels; ++c)
+            sum += format == 0 ? floats[f * channels + c] : (float)ints[f * channels + c];
+        pad_block[f] += sum * scale;
+    }
+    if (frames > pad_block_frames)
+        pad_block_frames = frames;
+    memset((void *)(uintptr_t)buffer, 0, (size_t)frames * channels * 4);
+}
+
+/* Audio output thread: the next frames for the controller speaker. Nonzero once there has been something to play
+ * (the port opens then). Starts after 20 ms are buffered and stays at most 100 ms behind. */
+int pokopia_padspk_pull(int16_t *out, uint32_t frames)
+{
+    static bool playing;
+    const uint32_t w = atomic_load_explicit(&pad_ring_write, memory_order_acquire);
+    uint32_t r = atomic_load_explicit(&pad_ring_read, memory_order_relaxed);
+    if (w - r > 4800)
+        r = w - 960;
+    if (!playing && w - r >= 960)
+        playing = true;
+    uint32_t i = 0;
+    if (playing) {
+        for (; i < frames && r != w; ++i)
+            out[i] = pad_ring[r++ & (PAD_RING - 1)];
+        if (i < frames)
+            playing = false;
+    }
+    for (; i < frames; ++i)
+        out[i] = 0;
+    atomic_store_explicit(&pad_ring_read, r, memory_order_relaxed);
+    return atomic_load_explicit(&pad_ring_sounding, memory_order_relaxed);
+}
+
 int nx_site_midhook(Ctx *context, uint64_t address)
 {
+    if (address == UINT64_C(0x710123587c)) {
+        pad_sound_block(context);
+        return 0;
+    }
+    if (address == UINT64_C(0x71011aef48) || address == UINT64_C(0x71011aef84) || address == UINT64_C(0x71011aefcc)) {
+        pad_slot_start(context);
+        return 0;
+    }
     if (address == UINT64_C(0x7100087d30)) {
         camera_turn_ns = stat_now_ns();
         return 0;
@@ -4669,7 +4955,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         uint8_t *menu_pixels = NULL;
         bool menu_bgra = false;
         const uint32_t menu_w = live_output.present->extent.width * 1600 / 3840;
-        const uint32_t menu_h = menu_w * 2010 / 1600; /* fourteen rows */
+        const uint32_t menu_h = menu_w * 2090 / 1600; /* sixteen rows (1.3.12) */
         if (open && pokopia_live_present_menu_pixels(&live_output, menu_w, menu_h, &menu_pixels, &menu_bgra) == VK_SUCCESS) {
             pokopia_menu_draw(&menu, menu_pixels, menu_w, menu_h, menu_bgra);
             pokopia_live_present_menu_flush(&live_output);
@@ -7592,6 +7878,10 @@ void call_indirect(Ctx *context, uint64_t address)
 int nx_hook_entry(Ctx *context, uint64_t address)
 {
 #ifdef POKOPIA_GFX
+    if (address == UINT64_C(0x7101189e40)) /* KTSL2 Play */
+        pad_sound_started(context);
+    else if (address == UINT64_C(0x7101233ba0)) /* KTSL2 render: next block */
+        pad_block_commit();
     return render_entry_hook(context, address) || stack_entry_hook(context, address) || dispatch_graphics(context, address);
 #else
     (void)context;

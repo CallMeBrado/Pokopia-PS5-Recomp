@@ -427,7 +427,11 @@ class Builder:
     # --- lift ---------------------------------------------------------------------------------
     def lift_module(self, name, base, index, shards, lifter, sites=None):
         out = self.work / "lift" / name
-        if (out / ".lifted").exists():
+        # the marker records the sites the module was translated with: other sites translate it again
+        # (main only: its port sites change between versions; sdk's are regenerated the same each build)
+        stamp = "ok " + hashlib.sha256(Path(sites).read_bytes()).hexdigest() + "\n" if name == "main" and sites else "ok\n"
+        marker = out / ".lifted"
+        if marker.exists() and (marker.read_text() == stamp or (stamp == "ok\n" and marker.read_text().startswith("ok"))):
             return
         if out.exists():
             shutil.rmtree(out)
@@ -439,7 +443,7 @@ class Builder:
             args += ["--sites", str(sites)]
         self.runner.run(self.python() + [str(HERE / "pipeline.py"), "--lift-one", str(recomp), json.dumps(args)],
                         f"Translating {name}", cwd=recomp, env=self.env)
-        (out / ".lifted").write_text("ok\n")
+        marker.write_text(stamp)
 
     def lift(self):
         if self.is_done("lift"):
@@ -450,7 +454,13 @@ class Builder:
             progress("lift", i, len(LIFTS), f"Translating the game code: {name} ({i + 1} of {len(LIFTS)})")
             sites = None
             if name == "main":
-                sites = self.upstream_recomp / "games/pkp/main.sites"
+                # upstream's sites plus the port's own (main-port.sites: the controller speaker hooks)
+                sites = self.work / "lift" / "main.sites"
+                sites.parent.mkdir(parents=True, exist_ok=True)
+                merged = (self.upstream_recomp / "games/pkp/main.sites").read_text().rstrip("\n") + "\n" + \
+                    (HERE / "main-port.sites").read_text()
+                if not sites.exists() or sites.read_text() != merged:
+                    sites.write_text(merged)
             elif name == "sdk":
                 py = self.python()
                 self.runner.run(py + [sites_dir / "worker-site.py", self.exefs / "sdk", self.release_recomp, graphics_sites],

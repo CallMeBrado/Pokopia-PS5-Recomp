@@ -8,7 +8,8 @@
 PokopiaSettings pokopia_settings = {
     .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
     .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-    .render_height = 1080, .anonymous_logs = true, .link_play = true,
+    .render_height = 1080, .anonymous_logs = true, .link_play = true, .speaker_volume = 100,
+    .rumble = POKOPIA_RUMBLE_HIGH,
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
@@ -18,12 +19,18 @@ bool pokopia_settings_render_height_valid(unsigned height)
     return height == 720 || height == 900 || height == 1080 || height == 1296 || height == 1440;
 }
 
+bool pokopia_settings_speaker_valid(unsigned volume)
+{
+    return volume == 0 || volume == 25 || volume == 50 || volume == 75 || volume == 100;
+}
+
 void pokopia_settings_defaults(PokopiaSettings *settings)
 {
     *settings = (PokopiaSettings){
         .fps_counter = true, .debug_info = false, .prompts = POKOPIA_PROMPTS_PLAYSTATION,
         .confirm = POKOPIA_CONFIRM_CIRCLE, .frame_cap = 60, .upscaler = POKOPIA_UPSCALER_FSR, .sharpness = 3,
-        .render_height = 1080, .anonymous_logs = true, .link_play = true,
+        .render_height = 1080, .anonymous_logs = true, .link_play = true, .speaker_volume = 100,
+        .rumble = POKOPIA_RUMBLE_HIGH,
     };
 }
 
@@ -62,6 +69,10 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
             settings->link_play = value != 0;
         else if (!strcmp(key, "frame_generation"))
             settings->frame_generation = value != 0;
+        else if (!strcmp(key, "controller_speaker") && pokopia_settings_speaker_valid(value))
+            settings->speaker_volume = value;
+        else if (!strcmp(key, "vibration") && value < POKOPIA_RUMBLE_LEVELS)
+            settings->rumble = value;
     }
     fclose(file);
 }
@@ -89,10 +100,14 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "internet_link_play = %u\n"
             "# frame_generation: 1 shows a generated frame between every two (60 fps as 120, 30 as 60; with FSR),\n"
             "# 0 off\n"
-            "frame_generation = %u\n",
+            "frame_generation = %u\n"
+            "# controller_speaker: Pokemon sounds on the DualSense speaker at 25, 50, 75 or 100 (percent), 0 on the TV\n"
+            "controller_speaker = %u\n"
+            "# vibration: 0 high, 1 medium, 2 low\n"
+            "vibration = %u\n",
             settings->fps_counter, settings->debug_info, settings->prompts, settings->confirm, settings->frame_cap,
             settings->upscaler, settings->sharpness, settings->render_height, settings->anonymous_logs,
-            settings->link_play, settings->frame_generation);
+            settings->link_play, settings->frame_generation, settings->speaker_volume, settings->rumble);
     const bool ok = fclose(file) == 0;
     return ok && rename(temp, path) == 0;
 }

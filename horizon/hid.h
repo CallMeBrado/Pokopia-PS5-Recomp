@@ -69,6 +69,8 @@ void hzn_hid_publish(void *memory, const HznHidState *hid, const HznHidPad *pad)
 int hzn_hid_ps4_open(void);
 /* R92: Cross acts as A and Circle as B (Western confirm), instead of by position. */
 extern bool hzn_hid_ps4_swap_ab;
+/* 1.3.12: vibration strength from the port menu: 0 high (default), 1 medium, 2 low */
+extern unsigned hzn_hid_ps4_rumble_level;
 bool hzn_hid_ps4_read(int handle, HznHidPad *pad);
 bool hzn_hid_ps4_vibrate(int handle, float amplitude_low, float amplitude_high);
 /* R96: re-sends the current non-zero vibration (call every ~16 ms). */

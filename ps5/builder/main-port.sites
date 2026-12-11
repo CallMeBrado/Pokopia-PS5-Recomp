@@ -1,0 +1,11 @@
+# The port's own hook sites in main, added to upstream's games/pkp/main.sites when main is translated
+# (pipeline.py). A change here translates main again on the next build.
+#
+# 1.3.12, Pokemon sounds on the DualSense speaker (boot/r41-cold-check/loader_native.c, "Pokemon sounds on the
+# DualSense speaker"):
+entryhook 0x7101189e40   # KTSL2 Play: the game starts a sound (a Pokemon's cry comes from 0x71000f19dc)
+entryhook 0x7101233ba0   # KTSL2 render: a new 10 ms block
+midhook 0x710123587c     # KTSL2 render: one sound's samples for the block are ready, before they are mixed
+midhook 0x71011aef48     # KTSL2 render commands: a sound starts on a render object (three start kinds)
+midhook 0x71011aef84
+midhook 0x71011aefcc

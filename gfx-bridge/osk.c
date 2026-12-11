@@ -472,6 +472,21 @@ static void menu_change(PokopiaMenu *menu, int step)
     case POKOPIA_MENU_CONFIRM:
         v->confirm = v->confirm == POKOPIA_CONFIRM_CIRCLE ? POKOPIA_CONFIRM_CROSS : POKOPIA_CONFIRM_CIRCLE;
         break;
+    case POKOPIA_MENU_SPEAKER: {
+        /* Off -> 25% -> 50% -> 75% -> 100% -> Off (Left goes the other way) */
+        static const unsigned volumes[] = {0, 25, 50, 75, 100};
+        enum { CHOICES = sizeof volumes / sizeof volumes[0] };
+        unsigned at = CHOICES - 1;
+        for (unsigned i = 0; i < CHOICES; ++i)
+            if (volumes[i] == v->speaker_volume)
+                at = i;
+        v->speaker_volume = volumes[(at + (step < 0 ? CHOICES - 1u : 1u)) % CHOICES];
+        break;
+    }
+    case POKOPIA_MENU_RUMBLE:
+        /* Low -> Medium -> High -> Low (Left goes the other way) */
+        v->rumble = (v->rumble + (step < 0 ? 1u : POKOPIA_RUMBLE_LEVELS - 1u)) % POKOPIA_RUMBLE_LEVELS;
+        break;
     case POKOPIA_MENU_CAP:
         /* R96: 60 -> Uncapped -> 30 -> 60 (Left goes the other way) */
         v->frame_cap = step < 0 ? (v->frame_cap == 60 ? 30 : v->frame_cap == 30 ? 0 : 60)
@@ -730,6 +745,13 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return v->prompts == POKOPIA_PROMPTS_PLAYSTATION ? "PlayStation" : "Nintendo";
     case POKOPIA_MENU_CONFIRM:
         return v->confirm == POKOPIA_CONFIRM_CIRCLE ? "Circle" : "Cross";
+    case POKOPIA_MENU_SPEAKER:
+        if (!v->speaker_volume)
+            return "Off";
+        snprintf(buffer, size, "%u%%", v->speaker_volume);
+        return buffer;
+    case POKOPIA_MENU_RUMBLE:
+        return v->rumble == POKOPIA_RUMBLE_LOW ? "Low" : v->rumble == POKOPIA_RUMBLE_MEDIUM ? "Medium" : "High";
     case POKOPIA_MENU_CAP:
         return v->frame_cap == 30 ? "30 fps" : v->frame_cap == 0 ? "Uncapped" : "60 fps";
     case POKOPIA_MENU_UPSCALER:
@@ -881,11 +903,13 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     }
 
     static const char *const labels[POKOPIA_MENU_ROWS] = {
-        "FPS counter", "Debug info", "Button prompts", "Confirm button", "Frame rate cap", "Frame generation",
+        "FPS counter", "Debug info", "Button prompts", "Confirm button", "Controller speaker", "Vibration",
+        "Frame rate cap", "Frame generation",
         "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Updates", "Close",
     };
-    const int row_h = (int)(104 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
+    /* 1.3.12: sixteen rows; a little shorter than the fourteen before so the panel still fits a 2160-row screen */
+    const int row_h = (int)(96 * s), gap = (int)(12 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);
     const int radius = (int)(16 * s);
     for (unsigned row = 0; row < POKOPIA_MENU_ROWS; ++row) {

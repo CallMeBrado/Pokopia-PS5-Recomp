@@ -68,3 +68,4 @@ ps5/ctl/*.elf
 !third_party/ftpsrv/LICENSE
 !gfx-bridge/setup_page.html
 !ps5/title/store/pic0.dds
+!/ps5/builder/main-port.sites

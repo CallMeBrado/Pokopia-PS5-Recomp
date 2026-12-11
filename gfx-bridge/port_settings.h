@@ -11,6 +11,7 @@ enum { POKOPIA_PROMPTS_PLAYSTATION, POKOPIA_PROMPTS_NINTENDO };
 enum { POKOPIA_CONFIRM_CIRCLE, POKOPIA_CONFIRM_CROSS };
 enum { POKOPIA_UPSCALER_FSR, POKOPIA_UPSCALER_BILINEAR };
 enum { POKOPIA_SHARPNESS_LEVELS = 5 };
+enum { POKOPIA_RUMBLE_HIGH, POKOPIA_RUMBLE_MEDIUM, POKOPIA_RUMBLE_LOW, POKOPIA_RUMBLE_LEVELS };
 
 typedef struct {
     bool fps_counter;   /* FPS counter, top right */
@@ -28,12 +29,17 @@ typedef struct {
                           * by default (internet_link_play in the ini; Port settings > Link Play) */
     bool frame_generation; /* 1.3.3: MihawkGen makes a frame between every two (gfx-bridge/live_present.c): 60 fps
                             * shown as 120, 30 as 60; with FSR, on a display at least twice the cap. Off by default */
+    unsigned speaker_volume; /* 1.3.12: Pokémon sounds (their cry when you talk to them, the "talk to" chime, the call
+                              * for attention) on the DualSense speaker instead of the TV: 0 off, 25, 50, 75 or 100
+                              * (percent; default 100) */
+    unsigned rumble;         /* 1.3.12: vibration strength, POKOPIA_RUMBLE_HIGH (as before, default), MEDIUM or LOW */
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;
 /* The render height this run actually uses (set at boot). */
 extern unsigned pokopia_render_height_running;
 bool pokopia_settings_render_height_valid(unsigned height);
+bool pokopia_settings_speaker_valid(unsigned volume);
 /* Advanced whenever the prompts or confirm setting changes: the textures
  * carrying button glyphs are uploaded again with the matching patch. */
 extern atomic_uint pokopia_glyph_generation;

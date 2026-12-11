@@ -74,6 +74,8 @@ bool hzn_hid_ps4_read(int handle, HznHidPad *pad)
     return true;
 }
 
+unsigned hzn_hid_ps4_rumble_level;
+
 static uint8_t motor_amplitude(float amplitude)
 {
     if (!isfinite(amplitude) || amplitude <= 0.0f)
@@ -84,7 +86,11 @@ static uint8_t motor_amplitude(float amplitude)
      * 2.5x as fast, so light and heavy effects stay distinct. */
     if (amplitude < 0.005f)
         return 0;
-    const float scaled = 0.25f + 0.75f * (amplitude * 2.5f < 1.0f ? amplitude * 2.5f : 1.0f);
+    /* 1.3.12: the port menu's Vibration setting. High is the curve above; Medium and Low lower the top much more
+     * than the floor (46/255 was not felt), so light effects stay felt and strong ones get gentler. */
+    static const float floors[3] = {0.25f, 0.22f, 0.20f}, ranges[3] = {0.75f, 0.43f, 0.20f};
+    const unsigned level = hzn_hid_ps4_rumble_level < 3 ? hzn_hid_ps4_rumble_level : 0;
+    const float scaled = floors[level] + ranges[level] * (amplitude * 2.5f < 1.0f ? amplitude * 2.5f : 1.0f);
     return (uint8_t)(scaled * UINT8_MAX + 0.5f);
 }
 
