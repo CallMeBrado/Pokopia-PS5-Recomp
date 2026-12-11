@@ -136,7 +136,8 @@ static HznAppletReply new_object(HznApplet *applet, uint8_t *tls, size_t size,
 enum { APPLET_SWKBD = 0x11, APPLET_ERROR = 0x0e, SWKBD_OUTPUT_BYTES = 0x7d8, SWKBD_CONFIG_BYTES = 0x3d4 };
 /* 1.3.2: applets that only show something (the eShop, web pages, the photo viewer) close at once, as if the
  * player backed out at once, like the error applet: the eShop (0x14) stopped the game in five players' logs. */
-enum { APPLET_WEB = 0x13, APPLET_SHOP = 0x14, APPLET_PHOTO_VIEWER = 0x15, APPLET_OFFLINE_WEB = 0x17 };
+enum { APPLET_WEB = 0x13, APPLET_SHOP = 0x14, APPLET_PHOTO_VIEWER = 0x15, APPLET_OFFLINE_WEB = 0x17,
+       WEB_RETURN_BYTES = 0x1010 };
 
 static bool applet_closes_at_once(uint32_t id)
 {
@@ -340,8 +341,26 @@ static HznAppletReply library_applet_command(HznApplet *applet, uint8_t *tls, si
                     at += snprintf(applet->error_note + at, sizeof applet->error_note - (size_t)at, "%02x", in->data[k]);
             }
             applet->library.completed = true;
-            if (applet->signal_event)
+            /* 1.3.15: the eShop and web pages hand back a return value (the web applets' common one: exit
+             * reason, last URL and its length). Without it the game stopped (terminate result 0x2a2) after "Open Nintendo
+             * eShop" in its Downloadable Content menu. Exit reason 0: the player closed the page. */
+            const uint32_t id = applet->library.applet_id;
+            bool out = false;
+            if (id == APPLET_WEB || id == APPLET_SHOP || id == APPLET_OFFLINE_WEB) {
+                const uint32_t index = storage_new(applet, WEB_RETURN_BYTES, true);
+                HznAppletStorage *storage = storage_at(applet, index);
+                if (storage) {
+                    storage->refs = 1; /* held by the out-data queue */
+                    applet->library.out[0] = index;
+                    applet->library.out_count = 1;
+                    out = true;
+                }
+            }
+            if (applet->signal_event) {
+                if (out)
+                    applet->signal_event(applet->event_opaque, HZN_APPLET_LIBRARY_OUT, true);
                 applet->signal_event(applet->event_opaque, HZN_APPLET_LIBRARY_STATE, true);
+            }
         }
         if (applet->library.applet_id == APPLET_SWKBD && !applet->library.completed) {
             if (!run_swkbd(applet))

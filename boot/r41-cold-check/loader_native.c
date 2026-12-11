@@ -7280,6 +7280,14 @@ static bool service_manager_svc(Ctx *context, uint32_t number)
         if (applet->error_note[0]) {
             fprintf(probe_log, "appletOE: %s\n", applet->error_note);
             applet->error_note[0] = '\0';
+#if defined(__PROSPERO__)
+            /* 1.3.15: the eShop (0x14) has nothing to open here; say so at the top of the screen. */
+            if (applet->library.applet_id == 0x14) {
+                snprintf(pokopia_notice_text, sizeof pokopia_notice_text,
+                         "The Nintendo eShop is not supported on PS5.");
+                __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+            }
+#endif
         }
         if (reply.kind == HZN_APPLET_BOUNDARY) {
             /* The worker probe measures both threads through this point in
