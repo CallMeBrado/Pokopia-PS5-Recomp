@@ -155,8 +155,8 @@ static void close_image(PokopiaVkAdapter *adapter, PokopiaVkImage *image)
     *image = (PokopiaVkImage){0};
 }
 
-static VkResult open_image(PokopiaVkAdapter *adapter, const VkImageCreateInfo *info, PokopiaVkImage *output,
-                           PokopiaVkLedgerClass category)
+static VkResult open_image_once(PokopiaVkAdapter *adapter, const VkImageCreateInfo *info, PokopiaVkImage *output,
+                                PokopiaVkLedgerClass category)
 {
     VkDevice device = adapter->device;
     PFN_vkGetDeviceProcAddr proc = adapter->get_device_proc;
@@ -252,6 +252,30 @@ static VkResult open_image(PokopiaVkAdapter *adapter, const VkImageCreateInfo *i
     return result;
 }
 
+static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted);
+static bool bc_format(VkFormat format);
+
+/* 1.3.13: a player's game ran out of graphics memory after three hours (a 1080p target on an area load; the game
+ * then used the missing texture and crashed). Every Vulkan memory type on the PS5 draws on the same ~3.6 GiB of
+ * direct memory, so another type cannot help: release the backing of BC textures no current work uses (they are
+ * filled again from their guest bytes on their next sample) and try once more. */
+static VkResult open_image(PokopiaVkAdapter *adapter, const VkImageCreateInfo *info, PokopiaVkImage *output,
+                           PokopiaVkLedgerClass category)
+{
+    VkResult result = open_image_once(adapter, info, output, category);
+    for (unsigned attempt = 0; result == VK_ERROR_OUT_OF_DEVICE_MEMORY && attempt < 3; ++attempt) {
+        if (!release_lazy_textures(adapter, (VkDeviceSize)256 << 20))
+            break;
+        result = open_image_once(adapter, info, output, category);
+        if (adapter->log) {
+            fprintf(adapter->log, "Vulkan image %ux%u retried after releasing texture copies: result=%d\n",
+                    info->extent.width, info->extent.height, (int)result);
+            fflush(adapter->log);
+        }
+    }
+    return result;
+}
+
 #ifdef _WIN32
 static VkResult create_output_image(PokopiaVkAdapter *adapter)
 {
@@ -306,8 +330,100 @@ static VkResult check_image_support(PokopiaVkAdapter *adapter, const VkPhysicalD
     return VK_SUCCESS;
 }
 
+/* 1.3.13: BC textures holding backing they could give up; opens and closes are serialized by the caller (see
+ * vk_adapter.h), and so is this list. */
+static PokopiaVkTexture *lazy_head;
+static uint64_t lazy_count, lazy_bytes, lazy_released, lazy_released_bytes, lazy_events;
+
+static void lazy_unlink(PokopiaVkTexture *texture)
+{
+    if (!texture->lazy_listed)
+        return;
+    if (texture->lazy_prev)
+        texture->lazy_prev->lazy_next = texture->lazy_next;
+    else
+        lazy_head = texture->lazy_next;
+    if (texture->lazy_next)
+        texture->lazy_next->lazy_prev = texture->lazy_prev;
+    texture->lazy_prev = texture->lazy_next = NULL;
+    texture->lazy_listed = false;
+    --lazy_count;
+    lazy_bytes -= texture->backing.bytes;
+}
+
+void pokopia_vk_texture_lazy_backed(PokopiaVkTexture *texture)
+{
+    if (!texture || texture->lazy_listed || !texture->backing.image || !bc_format(texture->format))
+        return;
+    texture->lazy_prev = NULL;
+    texture->lazy_next = lazy_head;
+    if (lazy_head)
+        lazy_head->lazy_prev = texture;
+    lazy_head = texture;
+    texture->lazy_listed = true;
+    ++lazy_count;
+    lazy_bytes += texture->backing.bytes;
+}
+
+void pokopia_vk_texture_memory_brief(FILE *log)
+{
+    if (log)
+        fprintf(log, "Lazy textures MiB=%.0f n=%" PRIu64 " | released when memory ran out: events=%" PRIu64
+                " textures=%" PRIu64 " MiB=%.0f\n", lazy_bytes / 1048576.0, lazy_count, lazy_events, lazy_released,
+                lazy_released_bytes / 1048576.0);
+}
+
+static int compare_used_epoch(const void *a, const void *b)
+{
+    const uint64_t x = (*(PokopiaVkTexture *const *)a)->used_epoch, y = (*(PokopiaVkTexture *const *)b)->used_epoch;
+    return x < y ? -1 : x > y;
+}
+
+/* Least recently sampled first, never one the current replay job used or one the GPU wrote. Returns how many
+ * bytes of image backing it gave up (pooled spans free device memory only once their block is empty). */
+static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted)
+{
+    if (!lazy_count)
+        return 0;
+    PokopiaVkTexture **victims = malloc(lazy_count * sizeof *victims);
+    if (!victims)
+        return 0;
+    size_t count = 0;
+    for (PokopiaVkTexture *texture = lazy_head; texture && count < lazy_count; texture = texture->lazy_next)
+        if (!texture->host_written && texture->used_epoch < pokopia_replay_job_epoch)
+            victims[count++] = texture;
+    qsort(victims, count, sizeof *victims, compare_used_epoch);
+    uint64_t released = 0;
+    size_t closed = 0;
+    for (; closed < count && released < wanted; ++closed) {
+        PokopiaVkTexture *texture = victims[closed];
+        const PokopiaVkTexture kept = *texture;
+        released += texture->backing.bytes;
+        pokopia_vk_texture_close(adapter, texture); /* unlinks it */
+        /* back to the state open_texture gives a lazily backed BC texture */
+        *texture = (PokopiaVkTexture){
+            .format = kept.format, .sample_alias_format = kept.sample_alias_format, .aspects = kept.aspects,
+            .extent = kept.extent, .array_layers = kept.array_layers, .stages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            .deferred = true,
+        };
+    }
+    free(victims);
+    ++lazy_events;
+    lazy_released += closed;
+    lazy_released_bytes += released;
+    if (adapter->log) {
+        fprintf(adapter->log, "Graphics memory full: released %zu of %zu idle texture copies (%.0f MiB); ", closed,
+                count, released / 1048576.0);
+        pokopia_vk_texture_memory_brief(adapter->log);
+        pokopia_vk_ledger_brief(adapter->log);
+        fflush(adapter->log);
+    }
+    return released;
+}
+
 void pokopia_vk_texture_close(PokopiaVkAdapter *adapter, PokopiaVkTexture *texture)
 {
+    lazy_unlink(texture);
     pokopia_vk_flush_pending(POKOPIA_FLUSH_TEXTURE_CLOSE);
     if (texture->feedback_copy) {
         pokopia_vk_texture_close(adapter, texture->feedback_copy);
@@ -885,6 +1001,7 @@ VkResult pokopia_vk_copy_texture(PokopiaVkAdapter *adapter, PokopiaVkTexture *so
         !from->extent.depth || !to->extent.width || !to->extent.height || !to->extent.depth ||
         from->layers != to->layers || !from->layers || from->volume != to->volume)
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    destination->host_written = true; /* 1.3.13: its guest bytes no longer hold its contents */
     const bool same_shape = from->extent.width == to->extent.width && from->extent.height == to->extent.height &&
                             from->extent.depth == to->extent.depth;
     const bool copy = same_shape && source->format == destination->format;

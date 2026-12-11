@@ -43,6 +43,11 @@ typedef struct PokopiaVkTexture {
     /* R66: last guest bytes copied in for CPU-written linear textures. */
     void *guest_shadow;
     uint64_t linear_epoch; /* R78: replay job of the last linear sync */
+    /* 1.3.13: a BC texture given backing on first sample can drop it again when graphics memory runs out (its
+     * guest bytes stay canonical) unless the GPU wrote it; it is listed while it holds that backing. */
+    uint64_t used_epoch;
+    bool host_written, lazy_listed;
+    struct PokopiaVkTexture *lazy_prev, *lazy_next;
 } PokopiaVkTexture;
 
 typedef struct {
@@ -86,6 +91,10 @@ VkResult pokopia_vk_texture_open(PokopiaVkAdapter *adapter, const NvnFrontTextur
 VkResult pokopia_vk_texture_open_lazy(PokopiaVkAdapter *adapter, const NvnFrontTextureConfig *config,
                                       PokopiaVkTexture *texture);
 void pokopia_vk_texture_close(PokopiaVkAdapter *adapter, PokopiaVkTexture *texture);
+/* 1.3.13: a lazily backed texture now has its backing (live_texture_upload.c prepare_deferred). */
+void pokopia_vk_texture_lazy_backed(PokopiaVkTexture *texture);
+/* 1.3.13: one log line on lazily backed textures and the ones released when memory ran out. */
+void pokopia_vk_texture_memory_brief(FILE *log);
 /* Guest command buffers can outlive individual NVN queue objects. Serialize
  * allocation and release, and retire any submission before release. */
 VkResult pokopia_vk_command_buffer_open(PokopiaVkAdapter *adapter, VkCommandBuffer *command);

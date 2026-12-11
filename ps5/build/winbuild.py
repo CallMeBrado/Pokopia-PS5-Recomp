@@ -216,7 +216,8 @@ class Build:
         arch = ["-march=znver2", "-O2", "-fPIC", "-funwind-tables", "-ffunction-sections", "-fdata-sections"]
         defs = ["-D__ORBIS__", "-D__PROSPERO__", "-D_BSD_SOURCE=1", "-D_XOPEN_SOURCE=700", "-DPOKOPIA_GUEST_PROBE",
                 "-DPOKOPIA_LOADER_PROBE", "-DPOKOPIA_BOOT_PROBE", "-DPOKOPIA_BOOT_GAME", "-DPOKOPIA_GFX",
-                "-DPOKOPIA_AUDIO_OUT", "-DPOKOPIA_HWOPUS", "-DPOKOPIA_GAME_BOOT=65"]
+                "-DPOKOPIA_AUDIO_OUT", "-DPOKOPIA_HWOPUS", "-DPOKOPIA_GAME_BOOT=65",
+                "-DPOKOPIA_VK_MEMORY_TRACE"]
         if self.split:
             defs.append("-DPOKOPIA_GAME_MODULE")
         # The port version in the anonymous reports (gfx-bridge/telemetry.c).

@@ -20,6 +20,7 @@ void pokopia_vk_ledger_free(PFN_vkFreeMemory release, VkDevice device, VkDeviceM
 void pokopia_vk_ledger_swapchain_add(uint32_t images, VkExtent2D extent, VkFormat format);
 void pokopia_vk_ledger_swapchain_remove(uint32_t images);
 void pokopia_vk_ledger_report(FILE *log, const char *phase);
+void pokopia_vk_ledger_brief(FILE *log);
 #else
 static inline VkResult pokopia_vk_ledger_allocate(PFN_vkAllocateMemory allocate, VkDevice device,
                                                    const VkMemoryAllocateInfo *request, VkDeviceMemory *memory,
@@ -40,6 +41,7 @@ static inline void pokopia_vk_ledger_swapchain_add(uint32_t images, VkExtent2D e
 }
 static inline void pokopia_vk_ledger_swapchain_remove(uint32_t images) { (void)images; }
 static inline void pokopia_vk_ledger_report(FILE *log, const char *phase) { (void)log; (void)phase; }
+static inline void pokopia_vk_ledger_brief(FILE *log) { (void)log; }
 #endif
 
 #endif

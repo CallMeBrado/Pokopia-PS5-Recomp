@@ -523,6 +523,7 @@ static VkResult prepare_deferred(PokopiaLiveTextureUpload *upload, PokopiaVkText
         texture->stages = sampled_texture_state.stages;
         texture->access = sampled_texture_state.access;
         texture->deferred = false;
+        pokopia_vk_texture_lazy_backed(texture); /* 1.3.13: may give the backing up again when memory runs out */
     }
     if (upload->log) {
         fprintf(upload->log, "NVN first sampled texture %ux%u format=%u guest=%#" PRIx64
@@ -1280,6 +1281,8 @@ VkResult pokopia_live_texture_prepare_sample(PokopiaLiveTextureUpload *upload, c
     inline_allowed = true;
     const VkResult result = prepare_sample_slow(upload, info);
     inline_allowed = false;
+    /* 1.3.13: sampled by this replay job (after the slow path, which may have just given it backing) */
+    ((PokopiaVkTexture *)texture)->used_epoch = pokopia_replay_job_epoch;
     const NvnFrontTextureConfig *config = &info->create_info.config;
     /* The 2x1 RGBA32F CPU-uncached pair is copied on every sample. */
     if (result == VK_SUCCESS && !texture->deferred &&

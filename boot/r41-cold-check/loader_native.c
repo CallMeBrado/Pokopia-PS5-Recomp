@@ -3600,6 +3600,13 @@ static void report_load_stats(void)
 #endif
     report_stat_names(probe_log, window);
     report_thread_stats(probe_log);
+    /* 1.3.13: graphics memory once a minute (a 3-hour session ran out of it on a load). */
+    static unsigned memory_windows;
+    if (++memory_windows % 12 == 1) {
+        pokopia_vk_ledger_brief(probe_log);
+        pokopia_vk_texture_memory_brief(probe_log);
+        pokopia_orbis_memory_census(probe_log, "minute");
+    }
     nvn_replay_report_skips(probe_log);
     fprintf(probe_log, "Stats report previous ms=%.2f tid=%" PRIu64 "\n", report_ns * ms, pokopia_trace_guest_tid());
     fflush(probe_log);
@@ -3654,7 +3661,7 @@ static NvnFrontTextureCreateResult create_nvn_texture(void *opaque, void *device
                 result, info->config.format, info->config.flags, info->config.width,
                 info->config.height, info->config.depth, info->config.target, info->config.levels,
                 info->storage_address, info->storage_size);
-#if !defined(_WIN32) && defined(POKOPIA_ORBIS_MEMORY_TRACE)
+#if !defined(_WIN32)
         static bool reported_device_oom;
         if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && !reported_device_oom) {
             reported_device_oom = true;
@@ -4829,6 +4836,10 @@ static void frame_kind_note(void)
     if (kind >= 0 && changes < 400) {
         fprintf(probe_log, "Frames: %s after %s for %.2f s (%" PRIu64 " frames)\n", names[now_kind], names[kind],
                 (now - since_ns) * 1e-9, frames - 1);
+        if (now_kind == 0) {
+            pokopia_vk_ledger_brief(probe_log); /* 1.3.13: graphics memory after each load */
+            pokopia_vk_texture_memory_brief(probe_log);
+        }
         fflush(probe_log);
         ++changes;
     }

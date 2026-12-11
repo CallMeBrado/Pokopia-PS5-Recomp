@@ -73,6 +73,7 @@ gfx-bridge/vk_adapter.c
 gfx-bridge/vk_adapter.h
 gfx-bridge/vk_copy.c
 gfx-bridge/vk_flush.h
+gfx-bridge/vk_ledger.c
 gfx-bridge/vk_ledger.h
 gfx-bridge/vk_program.c
 gfx-bridge/vk_program.h

@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-enum { CAPACITY = 8192, MEMORY_TYPES = VK_MAX_MEMORY_TYPES };
+enum { CAPACITY = 32768, MEMORY_TYPES = VK_MAX_MEMORY_TYPES };
 typedef struct {
     VkDevice device;
     VkDeviceMemory memory;
@@ -191,4 +191,29 @@ void pokopia_vk_ledger_report(FILE *log, const char *phase)
             swapchain_live, swapchain_peak, swapchain_extent.width, swapchain_extent.height, (int)swapchain_format,
             untracked_allocs, untracked_frees);
     fflush(log);
+}
+
+/* 1.3.13: one short line for the periodic player log (MiB live per class; only classes in use). */
+void pokopia_vk_ledger_brief(FILE *log)
+{
+    static const char *const names[] = {
+        "image", "output", "texel", "upload", "download", "copy", "draw", "compute", "present", "capture",
+    };
+    _Static_assert(sizeof names / sizeof names[0] == VK_LEDGER_CLASS_COUNT, "ledger brief names");
+    if (!log)
+        return;
+    lock();
+    const Count total = all;
+    Count class_counts[VK_LEDGER_CLASS_COUNT];
+    memcpy(class_counts, classes, sizeof class_counts);
+    const uint64_t untracked = untracked_allocations;
+    unlock();
+    fprintf(log, "Graphics memory MiB live=%.0f peak=%.0f objects=%" PRIu64 " failed=%" PRIu64, total.live / 1048576.0,
+            total.peak / 1048576.0, total.live_count, total.failed_count);
+    for (size_t i = 0; i < VK_LEDGER_CLASS_COUNT; ++i)
+        if (class_counts[i].live_count || class_counts[i].failed_count)
+            fprintf(log, " %s=%.0f/%" PRIu64, names[i], class_counts[i].live / 1048576.0, class_counts[i].live_count);
+    if (untracked)
+        fprintf(log, " untracked=%" PRIu64, untracked);
+    fputc('\n', log);
 }
