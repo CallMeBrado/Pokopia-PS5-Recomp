@@ -7,11 +7,21 @@
 struct z_stream_s;
 extern "C" void inflate_fast(z_stream_s *, unsigned);
 
+// Game 3.0.0 (patch-lift.py --game 300 defines POKOPIA_GAME_300): the same inflater, moved; only its caller and
+// the diagnostic strings have new addresses.
+#ifdef POKOPIA_GAME_300
+#define POKOPIA_INFLATE_CALLER 0x71014aab90ULL
+#define POKOPIA_INFLATE_DIAGNOSTICS 0x71028d9f6cULL, 0x71028c85a1ULL, 0x7102924079ULL
+#else
+#define POKOPIA_INFLATE_CALLER 0x71013648f0ULL
+#define POKOPIA_INFLATE_DIAGNOSTICS 0x7102793990ULL, 0x71027820f5ULL, 0x71027dd4e3ULL
+#endif
+
 static bool run_native_inflate(Ctx *context) {
     constexpr unsigned len_mode = 0x3f48;
     constexpr unsigned bad_mode = 0x3f51;
     const uint64_t stream = context->x[0];
-    if (context->x[30] != 0x71013648f0ULL || stream == 0)
+    if (context->x[30] != POKOPIA_INFLATE_CALLER || stream == 0)
         return false;
     const uint64_t state = rd64(stream + 56);
     const unsigned start = static_cast<unsigned>(context->x[1]);
@@ -34,10 +44,11 @@ static bool run_native_inflate(Ctx *context) {
         return true;
     const char *error = reinterpret_cast<const char *>(rd64(stream + 48));
     struct Diagnostic { const char *text; uint64_t guest_address; };
+    static constexpr uint64_t addresses[] = {POKOPIA_INFLATE_DIAGNOSTICS};
     static constexpr Diagnostic diagnostics[] = {
-        {"invalid distance code", 0x7102793990ULL},
-        {"invalid distance too far back", 0x71027820f5ULL},
-        {"invalid literal/length code", 0x71027dd4e3ULL}
+        {"invalid distance code", addresses[0]},
+        {"invalid distance too far back", addresses[1]},
+        {"invalid literal/length code", addresses[2]}
     };
     for (const Diagnostic &diagnostic : diagnostics) {
         if (error && strcmp(error, diagnostic.text) == 0) {

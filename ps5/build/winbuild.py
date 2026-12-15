@@ -290,6 +290,9 @@ class Build:
             if name == "main" and self.cfg.get("lift_patches", True):
                 self.run([sys.executable, str(HERE / "patch-lift.py"), str(lift),
                           str(packed / "obj-main/c_112.o")], "patch-lift")
+            elif v3_main:   # the frame cap and native inflate, at their 3.0.0 places
+                self.run([sys.executable, str(HERE / "patch-lift.py"), "--game", "300", str(lift),
+                          str(self.work / "obj-main300" / "{inflate}.o")], "patch-lift")
             obj = packed / f"obj-{name}" if not v3_main else self.work / "obj-main300"
             units = []
             for source in sorted(lift.glob("*.cpp")):
