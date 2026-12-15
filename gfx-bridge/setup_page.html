@@ -52,9 +52,9 @@ let text=gb(now)+' of '+gb(total);if(rate>1){const left=(total-now)/rate;
 text+=' \u00b7 '+(rate/1048576).toFixed(1)+' MB/s \u00b7 '+(left>=90?'about '+Math.round(left/60)+' min left':'under 2 min left')}
 $('ptotal').textContent=text};
 const q=(i,t)=>'kind='+kind+'&path='+encodeURIComponent(t)+'&bid='+bid+'&count='+jobs.length+'&batch='+total+'&index='+(i+1);
-async function one(i){const [f,t]=jobs[i];
-const have=await (await api('/api/have?'+q(i,t)+'&size='+f.size)).json();
-if(!have.have){loaded.set(i,0);await new Promise((ok,bad)=>{const x=new XMLHttpRequest();x.open('PUT','/api/upload?'+q(i,t));
+async function one(i){const [f,t,real,codec]=jobs[i];const size=real===undefined?f.size:real;
+const have=await (await api('/api/have?'+q(i,t)+'&size='+size)).json();
+if(!have.have){loaded.set(i,0);await new Promise((ok,bad)=>{const x=new XMLHttpRequest();x.open('PUT','/api/upload?'+q(i,t)+(codec?'&codec='+codec+'&size='+size:''));
 x.upload.onprogress=e=>{loaded.set(i,e.loaded);show()};
 x.onload=()=>x.status==200?ok():bad(x.responseText);x.onerror=()=>bad('The connection to the PS5 was lost.');x.send(f)});loaded.delete(i)}
 done+=f.size;finished++;lastBytes=have.have?lastBytes+f.size:lastBytes;show()}
@@ -102,8 +102,11 @@ if(g.kind==1&&!g.standalone&&base)walk(base.romfs,'',romfs,0);   /* the base und
 if(g.romfs!=NO)walk(g.romfs,'',romfs,0);
 if(!romfs.size)throw 'This .nup has no RomFS for the game.';
 const jobs=[];for(const [m,prefix] of [[exefs,'exefs/'],[romfs,'romfs/']])for(const [rel,f] of m){
-if(f.codec!=0)throw 'This .nup is compressed, which the PS5 cannot unpack yet. Repack it without compression, or send the exefs and romfs folders.';
-if(f.size&&(f.off+f.size>file.size))throw 'The .nup file is damaged ('+rel+' runs past its end).';jobs.push([file.slice(f.off,f.off+f.size),prefix+rel])}
+/* codec 1: one zstd frame (stored bytes), unpacked by the PS5 as it arrives */
+if(f.codec!=0&&f.codec!=1)throw 'This .nup uses a compression the PS5 does not know ('+f.codec+'). Send the exefs and romfs folders instead.';
+const stored=f.codec==1?f.stored:f.size;
+if(stored&&(f.off+stored>file.size))throw 'The .nup file is damaged ('+rel+' runs past its end).';
+jobs.push(f.codec==1?[file.slice(f.off,f.off+stored),prefix+rel,f.size,'zstd']:[file.slice(f.off,f.off+f.size),prefix+rel])}
 $('progress').hidden=false;
 if(!await upload(jobs,'game','Sending game files from '+file.name))return;await api('/api/game/done',{method:'POST'});$('ptitle').textContent='Done';status()}
 catch(e){if(e)alert(e)}}

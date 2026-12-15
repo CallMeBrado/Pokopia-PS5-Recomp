@@ -32,6 +32,8 @@ gfx-bridge/live_present.h
 gfx-bridge/live_texture_upload.c
 gfx-bridge/live_texture_upload.h
 gfx-bridge/make-setup-page.py
+gfx-bridge/nup_zstd.c
+gfx-bridge/nup_zstd.h
 gfx-bridge/nvn-layout-include/volk.h
 gfx-bridge/nvn_front.c
 gfx-bridge/nvn_front.h

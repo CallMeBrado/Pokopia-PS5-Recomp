@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "setup_web.h"
+#include "nup_zstd.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -566,15 +567,37 @@ static bool sink_close(Sink *k)
     return code == 226 || code == 250;
 }
 
+/* Where an upload's bytes go: straight into the file, or (codec=zstd, a compressed .nup file) through the decoder. */
+typedef struct {
+    Sink *out;
+    NupZstd *zstd;
+    uint64_t written;
+} UploadOut;
+
+static bool upload_write_raw(void *opaque, const char *data, size_t size)
+{
+    UploadOut *u = opaque;
+    u->written += size;
+    return sink_write(u->out, data, size);
+}
+
+static bool upload_write(UploadOut *u, const char *data, size_t size)
+{
+    return u->zstd ? nup_zstd_feed(u->zstd, data, size, upload_write_raw, u) : upload_write_raw(u, data, size);
+}
+
 static void handle_upload(sock_t s, const Request *r, char *buffer, size_t body_at, size_t used)
 {
-    char kind[8] = "", path[480] = "";
+    char kind[8] = "", path[480] = "", codec[8] = "", size_text[32] = "";
     if (!query_value(r, "kind", kind, sizeof kind) || !query_value(r, "path", path, sizeof path) ||
         !safe_path(kind, path) || !r->has_length) {
         drain(s, r, body_at, used);
         reply_json(s, 400, "{\"error\":\"bad path\"}");
         return;
     }
+    /* codec=zstd: the body is one zstd frame that decompresses to size= bytes */
+    const bool zstd = query_value(r, "codec", codec, sizeof codec) && !strcmp(codec, "zstd");
+    const uint64_t expected = query_value(r, "size", size_text, sizeof size_text) ? strtoull(size_text, NULL, 10) : 0;
     char target[600], part[620];
     full_path(target, sizeof target, kind, path);
     snprintf(part, sizeof part, "%s.part", target);
@@ -586,7 +609,10 @@ static void handle_upload(sock_t s, const Request *r, char *buffer, size_t body_
     Sink out;
     const bool opened = sink_open(&out, part);
     char *chunk = opened ? malloc(CHUNK) : NULL;
-    if (!opened || !chunk) {
+    UploadOut put = {&out, zstd && opened ? nup_zstd_open() : NULL, 0};
+    if (!opened || !chunk || (zstd && !put.zstd)) {
+        free(chunk);
+        nup_zstd_close(put.zstd);
         if (opened)
             sink_close(&out);
         drain(s, r, body_at, used);
@@ -607,7 +633,7 @@ static void handle_upload(sock_t s, const Request *r, char *buffer, size_t body_
     const size_t early = used - body_at;
     if (early) {
         const size_t take = early < left ? early : (size_t)left;
-        ok = sink_write(&out, buffer + body_at, take);
+        ok = upload_write(&put, buffer + body_at, take);
         left -= take;
         lock();
         state->batch_done += take;
@@ -632,10 +658,15 @@ static void handle_upload(sock_t s, const Request *r, char *buffer, size_t body_
                 changed();
             unlock();
         }
-        if (have && !sink_write(&out, chunk, have))
+        if (have && !upload_write(&put, chunk, have))
             ok = false;
     }
     free(chunk);
+    if (zstd) {
+        /* the whole frame, and exactly the size the .nup gives */
+        ok = ok && nup_zstd_finished(put.zstd) && put.written == expected;
+        nup_zstd_close(put.zstd);
+    }
     ok = sink_close(&out) && ok;
     if (ok) {
         remove(target);
