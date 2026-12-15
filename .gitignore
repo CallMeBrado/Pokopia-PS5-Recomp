@@ -16,6 +16,8 @@
 !CMakeLists.txt
 !Makefile
 !/ps5/build/build-native-tool.cmd
+!/ps5/builder/build-nup-extract.cmd
+!/third_party/zstd/LICENSE
 !.gitignore
 
 # Screenshots used by the README

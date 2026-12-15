@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 1.4.0: zstd-compressed files of a .nup (codec 1, one frame each), decompressed by the setup screen while they arrive.
- * The decoder is the pinned upstream's zstd 1.5.7 single-file decompressor (third_party/zstd_zbic, BSD-3-Clause). */
+ * The decoder is zstd 1.5.7's single-file decompressor (third_party/zstd, BSD-3-Clause). */
 #ifndef POKOPIA_NUP_ZSTD_H
 #define POKOPIA_NUP_ZSTD_H
 

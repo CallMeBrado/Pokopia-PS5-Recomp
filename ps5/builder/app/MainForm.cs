@@ -85,7 +85,7 @@ namespace PokopiaPS5Builder
             {
                 AutoSize = true, MaximumSize = new Size(860, 0), Margin = new Padding(0, 0, 0, 8),
                 Text = "Builds the PS5 version of Pokopia from your own dump of Pokopia 2.0.1 or 3.0.0: base\\ and "
-                     + "updates\\ with decrypted exefs and romfs, or a folder holding exefs\\ and romfs\\. Nothing of the game comes with this program. "
+                     + "updates\\ with decrypted exefs and romfs, a folder holding exefs\\ and romfs\\, or a .nup package. Nothing of the game comes with this program. "
                      + "The first build takes one to three hours and needs about 45 GB free; the finished title is about 15 GB.",
             };
             root.Controls.Add(intro);
@@ -100,7 +100,20 @@ namespace PokopiaPS5Builder
             outBox = new TextBox { Dock = DockStyle.Fill };
             inputs.Controls.Add(new Label { Text = "Pokopia dump:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             inputs.Controls.Add(dumpBox, 1, 0);
-            inputs.Controls.Add(Browse(dumpBox, "Pick the dump folder (the one that holds base and updates)"), 2, 0);
+            // the dump: a folder (Browse...) or a .nup package (.nup...)
+            var dumpButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            dumpButtons.Controls.Add(Browse(dumpBox, "Pick the dump folder (the one that holds base and updates)"));
+            var nupButton = new Button { Text = ".nup...", AutoSize = true };
+            nupButton.Click += (s, e) =>
+            {
+                using (var dlg = new OpenFileDialog { Filter = "Pokopia .nup package|*.nup|All files|*.*", Title = "Choose your Pokopia .nup" })
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                        dumpBox.Text = dlg.FileName;
+                }
+            };
+            dumpButtons.Controls.Add(nupButton);
+            inputs.Controls.Add(dumpButtons, 2, 0);
             dumpState = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 0, 3, 6) };
             inputs.Controls.Add(dumpState, 1, 1);
             inputs.Controls.Add(new Label { Text = "Local output folder:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
@@ -257,11 +270,27 @@ namespace PokopiaPS5Builder
             return best;
         }
 
+        // a .nup package file (the build extracts its exefs and romfs first)
+        static bool IsNup(string path)
+        {
+            try
+            {
+                var p = path.Trim();
+                return p.EndsWith(".nup", StringComparison.OrdinalIgnoreCase) && File.Exists(p);
+            }
+            catch (Exception e) when (e is ArgumentException || e is NotSupportedException || e is PathTooLongException)
+            {
+                return false;
+            }
+        }
+
         string ResolveDump(string path)
         {
             // accept the dump folder, one of its updates folders, the exefs folder itself, or a folder with exefs\ and romfs\
             if (string.IsNullOrWhiteSpace(path))
                 return null;
+            if (IsNup(path))
+                return Path.GetFullPath(path.Trim());
             string dir;
             try
             {
@@ -293,13 +322,19 @@ namespace PokopiaPS5Builder
             }
             if (string.IsNullOrWhiteSpace(dumpBox.Text))
             {
-                dumpState.Text = "The folder that holds base\\ and updates\\, or exefs\\ and romfs\\.";
+                dumpState.Text = "The folder that holds base\\ and updates\\, or exefs\\ and romfs\\, or a .nup package.";
                 dumpState.ForeColor = Color.DimGray;
             }
             else if (dump == null)
             {
                 dumpState.Text = "No exefs\\main here. Pick the folder that holds base\\ and updates\\, or exefs\\ and romfs\\.";
                 dumpState.ForeColor = Color.Firebrick;
+            }
+            else if (IsNup(dump))
+            {
+                dumpState.Text = ".nup package: " + dump + " (its game files are extracted and checked when the build starts; "
+                               + "that needs about as much free space again as the .nup).";
+                dumpState.ForeColor = Color.SeaGreen;
             }
             else if (!File.Exists(Path.Combine(GameDir(dump), "romfs", "LI_C0_R.IDX")))
             {
@@ -383,7 +418,7 @@ namespace PokopiaPS5Builder
 
         static string FindDumpIcon(string dump, Func<string, bool> use)
         {
-            if (dump == null)
+            if (dump == null || IsNup(dump))
                 return null;
             foreach (var root in new[] { GameDir(dump) ?? dump, Path.Combine(dump, "base"), dump })
             {
@@ -471,7 +506,7 @@ namespace PokopiaPS5Builder
             var dump = ResolveDump(dumpBox.Text);
             if (dump == null)
             {
-                MessageBox.Show(this, "Pick your Pokopia dump folder first (it holds base\\ and updates\\, or exefs\\ and romfs\\).", Text);
+                MessageBox.Show(this, "Pick your Pokopia dump first: a folder that holds base\\ and updates\\ (or exefs\\ and romfs\\), or a .nup package.", Text);
                 return;
             }
             var output = outBox.Text.Trim();

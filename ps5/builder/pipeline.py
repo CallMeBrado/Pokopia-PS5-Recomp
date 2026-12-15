@@ -276,6 +276,10 @@ class Builder:
         self.dump = Path(a.dump).resolve()
         self.out = Path(a.out).resolve()
         self.work = Path(a.work).resolve() if a.work else self.out / "work"
+        # A .nup file: its exefs\ and romfs\ are extracted into the work folder first (extract_nup)
+        self.nup = self.dump if self.dump.is_file() and self.dump.suffix.lower() == ".nup" else None
+        if self.nup:
+            self.dump = self.work / "nup"
         self.formats = [f for f in a.formats.split(",") if f]
         if not self.formats or set(self.formats) - {"folder", "exfat", "ffpkg", "ftp", "store"}:
             raise Fail("Choose at least one valid export format: folder, exfat, ffpkg, ftp or store.")
@@ -292,7 +296,7 @@ class Builder:
         self.shader_pack = Path(a.shader_pack).resolve() if a.shader_pack else None
         # base\ + updates\655360\ (2.0.1) or updates\<its number>\ (3.0.0, the newest update there), or a folder
         # that holds exefs\ and romfs\ itself (an extracted .nup)
-        if (self.dump / "exefs" / "main").is_file():
+        if self.nup or (self.dump / "exefs" / "main").is_file():
             self.exefs, self.romfs = self.dump / "exefs", self.dump / "romfs"
         else:
             update = self.dump / "updates" / GAME_VERSION
@@ -319,6 +323,36 @@ class Builder:
         """Pokopia PC 0.1.1's own Python runs the build steps: its lifter needs the lz4 and capstone modules
         that Python carries (site-packages). The builder's bundled Python only runs this script."""
         return [str(self.recomp / "tools/python/python.exe"), "-I"]
+
+    # --- .nup -------------------------------------------------------------------------------------
+    def extract_nup(self):
+        """The .nup's game exefs and romfs folders into <work>/nup, with nup-extract.exe (zstd-compressed files unpacked).
+        Done again only when the .nup changes."""
+        st = self.nup.stat()
+        source = f"{self.nup}|{st.st_size}|{int(st.st_mtime)}"
+        marker = self.dump / ".from-nup"
+        if marker.is_file() and marker.read_text(encoding="utf-8") == source and (self.exefs / "main").is_file():
+            return
+        tool = next((p for p in (APP / "nup-extract.exe", HERE / "nup-extract.exe", HERE / "out" / "nup-extract.exe")
+                     if p.is_file()), None)
+        if not tool:
+            raise Fail("nup-extract.exe is missing from the builder's folder. Download the builder again, or extract "
+                       "the .nup's exefs and romfs yourself and pick that folder.")
+        if free_gib(self.work) < st.st_size / 2**30 * 1.1 + 45:
+            say("log", f"The .nup is extracted into {self.dump} first: that needs about {st.st_size / 2**30:.0f} GiB "
+                       "more free space on top of the build's 45 GiB.")
+        shutil.rmtree(self.dump, ignore_errors=True)
+        self.dump.mkdir(parents=True, exist_ok=True)
+        say("log", f"Extracting the game files from {self.nup.name}")
+
+        def line(text):
+            parts = text.split(" ", 2)
+            if parts[0] == "file" and len(parts) == 3 and "/" in parts[1]:
+                done, total = parts[1].split("/")
+                progress("verify", int(done) - 1, int(total), f"Extracting the .nup: {parts[2]}")
+
+        self.runner.run([tool, self.nup, self.dump], "Extracting the .nup", on_line=line)
+        marker.write_text(source, encoding="utf-8")
 
     # --- verify -------------------------------------------------------------------------------
     def verify(self):
@@ -943,11 +977,15 @@ class Builder:
             with ftp_session(self.ftp_endpoint) as ftp:
                 ftp_destination(ftp)
         stamp_path = self.work / "state.json"
+        if self.nup:
+            self.extract_nup()
+            if (self.work / "state.json").exists() and json.loads(stamp_path.read_text(encoding="utf-8")).get("dump") != str(self.nup):
+                (self.done_dir / "verify").unlink(missing_ok=True)  # another .nup: check its files again
         if not self.is_done("verify"):
             self.verify()
             self.mark("verify")
         self.tools()
-        stamp = {"format": FORMAT, "main_build_id": self.identify()["key"], "dump": str(self.dump)}
+        stamp = {"format": FORMAT, "main_build_id": self.identify()["key"], "dump": str(self.nup or self.dump)}
         old = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.exists() else None
         if old != stamp:
             for d in ("src", "lift", "corpus", "spirv", "shaders", "build", "title"):

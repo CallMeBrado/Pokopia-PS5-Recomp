@@ -61,6 +61,12 @@ jobs:
         shell: pwsh
         run: dotnet build ps5/builder/app/PokopiaPS5Builder.csproj -c Release -o build/app
 
+      - name: Build nup-extract.exe (the .nup reader, ps5/builder/nup-extract.c)
+        shell: cmd
+        run: |
+          call ps5\builder\build-nup-extract.cmd || exit /b 1
+          copy /y ps5\builder\out\nup-extract.exe build\app\ || exit /b 1
+
       - name: Fetch the pinned toolchain
         shell: powershell
         env:

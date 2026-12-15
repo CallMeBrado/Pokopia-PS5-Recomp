@@ -14,7 +14,7 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #endif
-#include "../upstream/switch2-recomp-0.2.0/runtime/third_party/zstd_zbic/zstddeclib.c"
+#include "../third_party/zstd/zstddeclib.c"
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif

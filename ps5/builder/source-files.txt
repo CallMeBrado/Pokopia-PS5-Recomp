@@ -231,4 +231,7 @@ third_party/pokopia-coop/coop_mpnet.c
 third_party/pokopia-coop/coop_plat.c
 third_party/pokopia-coop/coop_vnet.c
 third_party/pokopia-coop/coop_xlist.c
+third_party/zstd/LICENSE
+third_party/zstd/README.md
+third_party/zstd/zstddeclib.c
 toolchain/main.c

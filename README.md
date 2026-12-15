@@ -66,8 +66,9 @@ To build the whole title yourself instead, follow the steps below.
 - **Windows 10 or 11, 64-bit.** Allow about 45 GB of free space for temporary files on an NTFS drive,
   plus space for the exports you select. The finished title folder is about 15 GB. The first build
   needs an internet connection to download build tools.
-- **Your own extracted Pokémon Pokopia 2.0.1 or 3.0.0 dump.** Select the directory that contains
-  `base` and `updates` (or a folder that holds `exefs` and `romfs`). The update's `exefs` should contain
+- **Your own Pokémon Pokopia 2.0.1 or 3.0.0 dump.** Select the directory that contains
+  `base` and `updates` (or a folder that holds `exefs` and `romfs`), or pick a `.nup` package with **.nup...**
+  (the builder extracts it first, so allow as much free space again as the `.nup`). The update's `exefs` should contain
   the decrypted NSOs, and `romfs` should contain the extracted files, including `LI_C0_R.IDX`.
 - **A PS5 already set up for homebrew**, with etaHEN and ShadowMountPlus available. See the
   [ShadowMountPlus scan paths and image formats](https://github.com/PSBrew/ShadowMountPlus#scan-paths).

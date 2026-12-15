@@ -11,6 +11,7 @@ The result holds no game data: the builder makes everything game-derived on the 
 
     PokopiaPS5Builder/
       PokopiaPS5Builder.exe       the window (.NET Framework 4.8)
+      nup-extract.exe             reads a .nup dump (ps5/builder/nup-extract.c, zstd from third_party/zstd)
       builder/                    pipeline.py, the exFAT writer, the default icon, shader order
       source/                     the port's sources the build compiles (source-files.txt)
       toolchain/                  PS5 SDK, RADV, native tooling (make-toolchain-pack.py)
@@ -107,11 +108,12 @@ def main():
         shutil.rmtree(root)
     root.mkdir(parents=True)
 
-    for name in ("PokopiaPS5Builder.exe", "PokopiaPS5Builder.exe.config"):
+    for name in ("PokopiaPS5Builder.exe", "PokopiaPS5Builder.exe.config", "nup-extract.exe"):
         if (a.app / name).exists():
             shutil.copy2(a.app / name, root / name)
-    if not (root / "PokopiaPS5Builder.exe").exists():
-        sys.exit(f"{a.app} has no PokopiaPS5Builder.exe")
+    for name in ("PokopiaPS5Builder.exe", "nup-extract.exe"):
+        if not (root / name).exists():
+            sys.exit(f"{a.app} has no {name} (nup-extract.exe: ps5/builder/build-nup-extract.cmd)")
 
     builder = root / "builder"
     builder.mkdir()
