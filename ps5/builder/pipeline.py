@@ -290,12 +290,17 @@ class Builder:
         self.source = Path(a.source).resolve() if a.source else APP / "source"
         self.recomp_dir = Path(a.recomp).resolve() if a.recomp else None
         self.shader_pack = Path(a.shader_pack).resolve() if a.shader_pack else None
-        # base\ + updates\655360\ (2.0.1), or a folder that holds exefs\ and romfs\ itself (an extracted .nup)
+        # base\ + updates\655360\ (2.0.1) or updates\<its number>\ (3.0.0, the newest update there), or a folder
+        # that holds exefs\ and romfs\ itself (an extracted .nup)
         if (self.dump / "exefs" / "main").is_file():
             self.exefs, self.romfs = self.dump / "exefs", self.dump / "romfs"
         else:
-            self.exefs = self.dump / "updates" / GAME_VERSION / "exefs"
-            self.romfs = self.dump / "updates" / GAME_VERSION / "romfs"
+            update = self.dump / "updates" / GAME_VERSION
+            if not (update / "exefs" / "main").is_file():
+                found = sorted((d for d in (self.dump / "updates").glob("*") if (d / "exefs" / "main").is_file()),
+                               key=lambda d: int(d.name) if d.name.isdigit() else -1)
+                update = found[-1] if found else update
+            self.exefs, self.romfs = update / "exefs", update / "romfs"
         self.game = None
         self.src = self.work / "src"
         self.done_dir = self.work / "done"

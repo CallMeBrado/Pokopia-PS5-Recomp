@@ -50,7 +50,7 @@ enum {
     POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_SPEAKER,
     POKOPIA_MENU_RUMBLE, POKOPIA_MENU_CAP,
     POKOPIA_MENU_FRAMEGEN,
-    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DLC, POKOPIA_MENU_UPDATES,
+    POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DLC, POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_UPDATES,
     POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
 };
 
@@ -61,13 +61,21 @@ typedef struct {
     uint64_t next_repeat_ms;
     bool notice;       /* a pop-up is showing (notice_title / notice_text); any button closes it */
     char notice_title[40];
-    char notice_text[200]; /* wrapped to the pop-up's width */
+    char notice_text[300]; /* wrapped to the pop-up's width */
     bool notice_shown; /* it was shown in this opening of the menu (once is enough) */
     bool updates;      /* the Updates page is showing (A on Updates); B goes back to the list */
     unsigned scroll;   /* the Updates page's first line of notes */
+    bool ask_restart;  /* the pop-up asks to restart into the setup screen (Game files): confirm restarts */
 } PokopiaMenu;
 
-typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED } PokopiaMenuState;
+/* RESTART_SETUP: the player chose Game files > restart: save the settings, then restart into the setup screen. */
+typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED, POKOPIA_MENU_RESTART_SETUP } PokopiaMenuState;
+/* The version of the game files in use ("2.0.1", "3.0.0"), set by the store title after the game loads; NULL in a
+ * full title, which has no setup screen (the Game files row then does nothing). */
+extern const char *pokopia_game_files_version;
+/* The game runs from a PC Builder package (no exefs/romfs for the setup screen to check): Game files says to
+ * build again instead of restarting into setup. */
+extern bool pokopia_game_files_from_package;
 
 void pokopia_menu_init(PokopiaMenu *menu, const PokopiaSettings *settings);
 /* Same pad conventions as pokopia_osk_input. A changes the selected value, B,

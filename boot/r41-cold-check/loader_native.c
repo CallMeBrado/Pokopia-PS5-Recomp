@@ -74,6 +74,9 @@
 #endif
 #include "../../gfx-bridge/vk_flush.h"
 #include "../../gfx-bridge/osk.h"
+#ifdef POKOPIA_GAME_MODULE
+#include "../../gfx-bridge/setup_web.h"
+#endif
 #include "../../horizon/stpl.h"
 #include "../../gfx-bridge/account.h"
 #include "../../gfx-bridge/fsp.h"
@@ -407,6 +410,11 @@ static void port_menu_pad(HznHidPad *pad)
             if (!menu_touch_since_ms) {
                 menu_touch_since_ms = now_ms ? now_ms : 1;
             } else if (now_ms - menu_touch_since_ms >= 1000) {
+#ifdef POKOPIA_GAME_MODULE
+                /* the store title's Game files row shows the version in use and can restart into setup */
+                pokopia_game_files_version = pokopia_game ? pokopia_game->game_version : NULL;
+                pokopia_game_files_from_package = strcmp(pokopia_game_dir, POKOPIA_PORT_DIR) != 0;
+#endif
                 pokopia_menu_init(&port_menu, &pokopia_settings);
                 menu_open = true;
                 menu_previous = pad->buttons; /* the held touch pad does not count */
@@ -435,12 +443,27 @@ static void port_menu_pad(HznHidPad *pad)
             apply_port_settings(&port_menu.values);
             atomic_store_explicit(&menu_dirty, true, memory_order_release);
         }
-        if (state == POKOPIA_MENU_CLOSED) {
+        if (state == POKOPIA_MENU_CLOSED || state == POKOPIA_MENU_RESTART_SETUP) {
             menu_open = false;
             menu_release_wait = true;
             const bool saved = pokopia_settings_save(&pokopia_settings, PORT_SETTINGS_PATH);
             fprintf(probe_log, "Port menu closed; settings %s\n", saved ? "saved" : "NOT saved");
             atomic_store_explicit(&menu_dirty, true, memory_order_release);
+#ifdef POKOPIA_GAME_MODULE
+            if (state == POKOPIA_MENU_RESTART_SETUP) {
+                /* Game files: the next start shows the setup screen (toolchain/main.c), and the game restarts now */
+                FILE *request = fopen(POKOPIA_SETUP_REQUEST, "w");
+                if (request)
+                    fclose(request);
+                const bool restarting = request && pokopia_setup_relaunch();
+                fprintf(probe_log, "Game files: setup requested (%s)\n",
+                        !request ? "could not write the request" : restarting ? "restarting" : "restart it by hand");
+                snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s",
+                         restarting ? "Restarting to the setup screen..."
+                                    : "Close Pokopia and start it again to open the setup screen.");
+                __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+            }
+#endif
         }
     }
     if (menu_release_wait && !menu_open && !pad->buttons)

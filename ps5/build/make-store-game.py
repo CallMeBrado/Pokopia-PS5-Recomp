@@ -17,6 +17,10 @@ results.tsv with only the listed shaders, copied as they are from the package's 
 The guard refuses game assets: no romfs, no NSOs or module images, nothing in game/, and only the
 listed port/ files. Upload the zip to the version's GitHub release by hand; RecompStore picks it up
 by the catalog's "PPSA94011-*.zip" pattern.
+
+--package-300 adds game 3.0.0: its module as port/pokopia-game-300.elf (the runtime picks the module
+that matches the player's exefs) and the shaders only 3.0.0 has, appended to the same pack. Every
+2.0.1 shader is in 3.0.0 unchanged, so one pack serves both.
 """
 import argparse
 import hashlib
@@ -26,7 +30,8 @@ import zipfile
 from pathlib import Path
 
 TITLE_ID = "PPSA94011"
-PORT_FILES = {"port/pokopia-game.elf", "port/shaders/shaders.spvpack", "port/shaders/results.tsv"}
+PORT_FILES = {"port/pokopia-game.elf", "port/pokopia-game-300.elf", "port/shaders/shaders.spvpack",
+              "port/shaders/results.tsv"}
 KEY = re.compile(r"^[0-9a-f]{16}$")
 
 
@@ -54,27 +59,41 @@ def read_list(paths):
     return keys
 
 
-def subset_shaders(source, keys, dest):
-    """shaders.spvpack + results.tsv holding only `keys`, each entry's bytes copied unchanged."""
-    dest.mkdir(parents=True, exist_ok=True)
+def read_index(source):
     with open(source / "results.tsv", encoding="utf-8") as f:
         header = f.readline().rstrip("\n").split("\t")
         rows = {}
         for line in f:
             fields = line.rstrip("\n").split("\t")
             rows[fields[0]] = fields
+    return header, rows
+
+
+def subset_shaders(source, keys, dest, extra=None):
+    """shaders.spvpack + results.tsv holding only `keys`, each entry's bytes copied unchanged.
+    extra: another package's shaders folder; its ok shaders that `source` lacks are appended."""
+    dest.mkdir(parents=True, exist_ok=True)
+    header, rows = read_index(source)
     col = {name: header.index(name) for name in ("hash", "status", "spv_offset", "spv_bytes")}
     zcol = header.index("spv_zbytes") if "spv_zbytes" in header else None
     missing = [k for k in keys if k not in rows or rows[k][col["status"]] != "ok"]
+    jobs = [(source, key, rows[key]) for key in keys if key in rows and rows[key][col["status"]] == "ok"]
+    if extra is not None:
+        extra_header, extra_rows = read_index(extra)
+        if extra_header != header:
+            raise SystemExit("the 3.0.0 package's results.tsv has other columns")
+        added = sorted(k for k, f in extra_rows.items() if k not in rows and f[col["status"]] == "ok")
+        jobs += [(extra, key, extra_rows[key]) for key in added]
+        log(f"shaders only in the 3.0.0 package: {len(added)}")
     offset = 0
     kept = 0
-    with open(source / "shaders.spvpack", "rb") as pack, open(dest / "shaders.spvpack", "wb") as out, \
+    packs = {}
+    with open(dest / "shaders.spvpack", "wb") as out, \
             open(dest / "results.tsv", "w", encoding="utf-8", newline="\n") as index:
         index.write("\t".join(header) + "\n")
-        for key in keys:
-            if key not in rows or rows[key][col["status"]] != "ok":
-                continue
-            fields = list(rows[key])
+        for folder, key, fields in jobs:
+            pack = packs.get(folder) or packs.setdefault(folder, open(folder / "shaders.spvpack", "rb"))
+            fields = list(fields)
             stored = int(fields[zcol]) if zcol is not None and fields[zcol] else int(fields[col["spv_bytes"]])
             stored += -stored % 4  # entries are padded to 4 bytes in the pack
             pack.seek(int(fields[col["spv_offset"]]))
@@ -86,6 +105,8 @@ def subset_shaders(source, keys, dest):
             offset += stored
             index.write("\t".join(fields) + "\n")
             kept += 1
+    for pack in packs.values():
+        pack.close()
     return kept, missing, offset
 
 
@@ -129,19 +150,22 @@ def main():
     ap.add_argument("--runtime", required=True, type=Path, help="make-store-release.py's PPSA94011.zip")
     ap.add_argument("--package", required=True, type=Path,
                     help="a built game package folder with pokopia-game.elf and shaders/ (the full pack)")
+    ap.add_argument("--package-300", type=Path, help="a built game 3.0.0 package folder (adds 3.0.0 support)")
     ap.add_argument("--list", required=True, action="append", help="shader keys to ship (repeatable)")
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args()
 
     module = a.package / "pokopia-game.elf"
-    problems = check_module(module)
+    module_300 = a.package_300 / "pokopia-game.elf" if a.package_300 else None
+    problems = check_module(module) + (check_module(module_300) if module_300 else [])
     if problems:
         raise SystemExit("\n".join(problems))
     work = a.out / "store-game-work"
     keys = read_list(a.list)
-    kept, missing, pack_bytes = subset_shaders(a.package / "shaders", keys, work / "shaders")
-    log(f"shaders: {kept} of {len(keys)} listed, {pack_bytes >> 20} MB")
+    kept, missing, pack_bytes = subset_shaders(a.package / "shaders", keys, work / "shaders",
+                                               a.package_300 / "shaders" if a.package_300 else None)
+    log(f"shaders: {kept} kept ({len(keys)} listed), {pack_bytes >> 20} MB")
     for key in missing[:20]:
         log(f"  not in the package's pack: {key}")
 
@@ -154,6 +178,8 @@ def main():
                 continue
             z.writestr(info, runtime.read(info))
         z.write(module, f"{TITLE_ID}/port/pokopia-game.elf")
+        if module_300:
+            z.write(module_300, f"{TITLE_ID}/port/pokopia-game-300.elf")
         # Already compressed per shader: stored, so the runtime's offsets stay simple to check.
         z.write(work / "shaders/shaders.spvpack", f"{TITLE_ID}/port/shaders/shaders.spvpack",
                 compress_type=zipfile.ZIP_STORED)

@@ -237,10 +237,19 @@ static bool safe_path(const char *kind, const char *path)
     return true;
 }
 
+/* 1.4.0: game files are received into <game_root>.new and swapped in when the whole upload has arrived, so files
+ * left from other game files (another version) never mix in, and the old ones keep working until then. */
+static void game_stage(char *out, size_t room)
+{
+    snprintf(out, room, "%s.new", config.game_root);
+}
+
 static void full_path(char *out, size_t room, const char *kind, const char *path)
 {
-    snprintf(out, room, "%s/%s", !strcmp(kind, "game") ? config.game_root : !strcmp(kind, "dlc") ? config.dlc_root
-                                                                                          : config.save_stage, path);
+    char stage[560];
+    game_stage(stage, sizeof stage);
+    snprintf(out, room, "%s/%s", !strcmp(kind, "game") ? stage : !strcmp(kind, "dlc") ? config.dlc_root
+                                                                                    : config.save_stage, path);
 }
 
 static void make_parents(const char *file)
@@ -253,6 +262,64 @@ static void make_parents(const char *file)
             make_dir(dir);
             *p = '/';
         }
+}
+
+#ifndef _WIN32
+#include <dirent.h>
+#ifndef DT_DIR
+#define DT_DIR 4 /* FreeBSD's value; the PS5 SDK hides it */
+#endif
+/* Deletes a folder and everything in it (best effort). */
+static void remove_tree(const char *path)
+{
+    DIR *dir = opendir(path);
+    if (dir) {
+        struct dirent *entry;
+        char child[700];
+        while ((entry = readdir(dir)) != NULL) {
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
+            /* the entry's type, not lstat (whose struct layout the PS5 SDK gets wrong); a folder that will not go
+             * as a file is emptied and removed */
+            if (entry->d_type == DT_DIR || remove(child) != 0)
+                remove_tree(child);
+        }
+        closedir(dir);
+    }
+    rmdir(path);
+}
+#else
+static void remove_tree(const char *path)
+{
+    (void)path; /* desktop test builds leave the old folder */
+}
+#endif
+
+/* The whole upload arrived: the staged files become the game files (the old ones are deleted). */
+static bool swap_in_game_stage(void)
+{
+    char stage[560], old[560], marker[600];
+    game_stage(stage, sizeof stage);
+    snprintf(old, sizeof old, "%s.old", config.game_root);
+    snprintf(marker, sizeof marker, "%s/.batch", stage);
+    remove(marker);
+    remove_tree(old);
+    struct stat info;
+    const bool had = stat(config.game_root, &info) == 0;
+    if (had && rename(config.game_root, old) != 0)
+        return false;
+    if (rename(stage, config.game_root) != 0) {
+        if (had)
+            rename(old, config.game_root);
+        return false;
+    }
+    snprintf(marker, sizeof marker, "%s/.complete", config.game_root);
+    FILE *f = fopen(marker, "w");
+    if (f)
+        fclose(f);
+    remove_tree(old);
+    return true;
 }
 
 static uint64_t file_size(const char *path, bool *exists)
@@ -293,9 +360,27 @@ static void batch_note_locked(const Request *r, const char *kind)
     state->batch_size = query_value(r, "batch", number, sizeof number) ? strtoull(number, NULL, 10) : 0;
     state->files_total = query_value(r, "count", number, sizeof number) ? (unsigned)strtoul(number, NULL, 10) : 0;
     if (!strcmp(kind, "game")) {
-        char marker[600];
-        snprintf(marker, sizeof marker, "%s/.complete", config.game_root);
-        remove(marker);
+        /* A different upload than the one staged (another dump: its file count and size differ) starts from an
+         * empty stage; the same one, sent again after a cut, keeps what already arrived. */
+        char stage[560], marker[600], want[64], had[64] = "";
+        game_stage(stage, sizeof stage);
+        snprintf(marker, sizeof marker, "%s/.batch", stage);
+        snprintf(want, sizeof want, "%u %" PRIu64, state->files_total, state->batch_size);
+        FILE *f = fopen(marker, "r");
+        if (f) {
+            if (!fgets(had, sizeof had, f))
+                had[0] = '\0';
+            fclose(f);
+        }
+        if (strcmp(had, want) != 0) {
+            remove_tree(stage);
+            make_dir(stage);
+            f = fopen(marker, "w");
+            if (f) {
+                fputs(want, f);
+                fclose(f);
+            }
+        }
     }
 }
 
@@ -599,6 +684,10 @@ static void handle(sock_t s)
         uint64_t have = 0;
         if (query_value(&r, "kind", kind, sizeof kind) && query_value(&r, "path", path, sizeof path) &&
             query_value(&r, "size", size, sizeof size) && safe_path(kind, path)) {
+            /* first, so a stage left by other game files is cleared before anything in it counts */
+            lock();
+            batch_note_locked(&r, kind);
+            unlock();
             char target[600];
             full_path(target, sizeof target, kind, path);
             have = file_size(target, &exists);
@@ -616,13 +705,8 @@ static void handle(sock_t s)
     } else if (!strcmp(r.path, "/api/upload") && !strcmp(r.method, "PUT")) {
         handle_upload(s, &r, buffer, body_at, used);
     } else if (!strcmp(r.path, "/api/game/done") && !strcmp(r.method, "POST")) {
-        /* every file of the upload arrived: the setup folder may be used */
-        char marker[600];
-        snprintf(marker, sizeof marker, "%s/.complete", config.game_root);
-        FILE *f = fopen(marker, "w");
-        if (f)
-            fclose(f);
-        say("The game files arrived.");
+        /* every file of the upload arrived: they replace the game files the setup folder had */
+        say(swap_in_game_stage() ? "The game files arrived." : "The game files arrived, but could not be put in place.");
         handle_status(s);
     } else if (!strcmp(r.path, "/api/dlc/install") && !strcmp(r.method, "POST")) {
         char message[200] = "DLC cannot be installed here.";

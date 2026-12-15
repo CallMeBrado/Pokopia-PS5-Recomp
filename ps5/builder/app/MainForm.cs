@@ -84,8 +84,8 @@ namespace PokopiaPS5Builder
             var intro = new Label
             {
                 AutoSize = true, MaximumSize = new Size(860, 0), Margin = new Padding(0, 0, 0, 8),
-                Text = "Builds the PS5 version of Pokopia from your own dump of Pokopia 2.0.1 (update 655360): base\\ and "
-                     + "updates\\655360\\ with decrypted exefs and romfs. Nothing of the game comes with this program. "
+                Text = "Builds the PS5 version of Pokopia from your own dump of Pokopia 2.0.1 or 3.0.0: base\\ and "
+                     + "updates\\ with decrypted exefs and romfs, or a folder holding exefs\\ and romfs\\. Nothing of the game comes with this program. "
                      + "The first build takes one to three hours and needs about 45 GB free; the finished title is about 15 GB.",
             };
             root.Controls.Add(intro);
@@ -231,9 +231,35 @@ namespace PokopiaPS5Builder
         }
 
         // --- dump check -----------------------------------------------------------------------------
+        // The folder holding exefs\ and romfs\: the dump itself (an extracted .nup), updates\655360 (2.0.1), or the
+        // newest updates\<number> that has exefs\main (3.0.0). Same choice as pipeline.py.
+        static string GameDir(string dump)
+        {
+            if (File.Exists(Path.Combine(dump, "exefs", "main")))
+                return dump;
+            var update = Path.Combine(dump, "updates", "655360");
+            if (File.Exists(Path.Combine(update, "exefs", "main")))
+                return update;
+            var updates = Path.Combine(dump, "updates");
+            if (!Directory.Exists(updates))
+                return null;
+            string best = null;
+            long bestNumber = -1;
+            foreach (var d in Directory.GetDirectories(updates))
+            {
+                long number;
+                if (File.Exists(Path.Combine(d, "exefs", "main")) && long.TryParse(Path.GetFileName(d), out number) && number > bestNumber)
+                {
+                    best = d;
+                    bestNumber = number;
+                }
+            }
+            return best;
+        }
+
         string ResolveDump(string path)
         {
-            // accept the dump folder, its updates\655360 folder, or the exefs folder itself
+            // accept the dump folder, one of its updates folders, the exefs folder itself, or a folder with exefs\ and romfs\
             if (string.IsNullOrWhiteSpace(path))
                 return null;
             string dir;
@@ -249,7 +275,7 @@ namespace PokopiaPS5Builder
             }
             for (int i = 0; i < 4 && !string.IsNullOrEmpty(dir); i++)
             {
-                if (File.Exists(Path.Combine(dir, "updates", "655360", "exefs", "main")))
+                if (GameDir(dir) != null && Path.GetFileName(dir) != "exefs")
                     return dir;
                 dir = Path.GetDirectoryName(dir);
             }
@@ -267,17 +293,17 @@ namespace PokopiaPS5Builder
             }
             if (string.IsNullOrWhiteSpace(dumpBox.Text))
             {
-                dumpState.Text = "The folder that holds base\\ and updates\\655360\\.";
+                dumpState.Text = "The folder that holds base\\ and updates\\, or exefs\\ and romfs\\.";
                 dumpState.ForeColor = Color.DimGray;
             }
             else if (dump == null)
             {
-                dumpState.Text = "No updates\\655360\\exefs\\main here. Pick the folder that holds base\\ and updates\\.";
+                dumpState.Text = "No exefs\\main here. Pick the folder that holds base\\ and updates\\, or exefs\\ and romfs\\.";
                 dumpState.ForeColor = Color.Firebrick;
             }
-            else if (!File.Exists(Path.Combine(dump, "updates", "655360", "romfs", "LI_C0_R.IDX")))
+            else if (!File.Exists(Path.Combine(GameDir(dump), "romfs", "LI_C0_R.IDX")))
             {
-                dumpState.Text = "exefs found, but updates\\655360\\romfs is missing or not extracted.";
+                dumpState.Text = "exefs found, but romfs next to it is missing or not extracted.";
                 dumpState.ForeColor = Color.Firebrick;
             }
             else
@@ -359,7 +385,7 @@ namespace PokopiaPS5Builder
         {
             if (dump == null)
                 return null;
-            foreach (var root in new[] { Path.Combine(dump, "updates", "655360"), Path.Combine(dump, "base"), dump })
+            foreach (var root in new[] { GameDir(dump) ?? dump, Path.Combine(dump, "base"), dump })
             {
                 var control = Path.Combine(root, "control");
                 foreach (var directory in new[] { Path.Combine(control, "romfs"), control, root })
@@ -445,7 +471,7 @@ namespace PokopiaPS5Builder
             var dump = ResolveDump(dumpBox.Text);
             if (dump == null)
             {
-                MessageBox.Show(this, "Pick your Pokopia dump folder first (it holds base\\ and updates\\655360\\).", Text);
+                MessageBox.Show(this, "Pick your Pokopia dump folder first (it holds base\\ and updates\\, or exefs\\ and romfs\\).", Text);
                 return;
             }
             var output = outBox.Text.Trim();

@@ -127,6 +127,8 @@ extern const char *pokopia_game_dir;
 bool pokopia_game_boot(FILE *log);
 /* The first-launch setup screen (gfx-bridge/setup_screen.c) stores the dump here; the game looks here first. */
 #define POKOPIA_SETUP_GAME_ROOT "/data/pokopia/game"
+/* Port settings > Game files leaves this; the next start opens the setup screen even with the game files in place. */
+#define POKOPIA_SETUP_REQUEST "/data/pokopia/setup.req"
 /* Written when an upload of the game files finishes and removed when one starts: the setup folder is used only
  * with it, so a cut upload never hides the files in /app0/game. */
 #define POKOPIA_SETUP_GAME_COMPLETE POKOPIA_SETUP_GAME_ROOT "/.complete"

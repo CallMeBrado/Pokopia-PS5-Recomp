@@ -942,7 +942,7 @@ bool pokopia_game_boot(FILE *log)
     char message[700];
     if (have_port && count == 0)
         snprintf(message, sizeof message,
-                 "Pokopia: your game files are not set up (%s).\nAdd your Pokopia 2.0.1 dump's update 655360 exefs and "
+                 "Pokopia: your game files are not set up (%s).\nAdd your Pokopia 2.0.1 or 3.0.0 dump's exefs and "
                  "romfs folders in RecompStore > Pokopia > Your game files, or copy both by FTP into "
                  "/data/homebrew/PPSA94011/game.",
                  !exefs && !romfs ? "no exefs or romfs" : !exefs ? "no exefs" : !romfs ? "no romfs" : error);

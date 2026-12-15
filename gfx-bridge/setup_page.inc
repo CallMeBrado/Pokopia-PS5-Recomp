@@ -14,7 +14,7 @@
 "<h1>Pokopia PS5 setup</h1><p class=sub>Send your game files, DLC and saves to the PS5 from this computer.</p>\n"
 "<div id=app>\n"
 "<div class=card><h2>Game files</h2><p id=gamestate>Checking...</p>\n"
-"<p>Choose your Pokopia 2.0.1 dump: a <code>.nup</code> package, or the <code>exefs</code> and <code>romfs</code> folders (or the folder\n"
+"<p>Choose your Pokopia 2.0.1 or 3.0.0 dump: a <code>.nup</code> package, or the <code>exefs</code> and <code>romfs</code> folders (or the folder\n"
 "holding them: <code>updates/655360</code>, or the whole dump). Only <code>exefs</code> and <code>romfs</code> are sent.</p>\n"
 "<div class=drop id=gamedrop>Drop a <code>.nup</code> or a folder here, or<br>\n"
 "<label class=btn>choose a .nup<input type=file id=nuppick accept=.nup hidden></label>\n"

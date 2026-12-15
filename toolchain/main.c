@@ -88,8 +88,10 @@ int main(void)
 #ifdef POKOPIA_GAME_MODULE
     /* Split title: the game comes from the player's game package in /app0/game.
      * Without a usable one, say why and stay open (no silent exit). */
-    /* debug/setup.req (made by hand, removed here): the setup screen even with the game files in place. */
-    if (remove("/data/pokopia/debug/setup.req") == 0)
+    /* Port settings > Game files (setup.req), or debug/setup.req made by hand (both removed here): the setup
+     * screen even with the game files in place, to send newer ones. */
+    const bool asked = remove(POKOPIA_SETUP_REQUEST) == 0;
+    if (remove("/data/pokopia/debug/setup.req") == 0 || asked)
         pokopia_setup_run(log);
     if (!pokopia_game_boot(log)) {
         /* The first-launch setup screen: send the game files (or a save) from a computer, then start. */

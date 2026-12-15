@@ -541,6 +541,23 @@ static void menu_change(PokopiaMenu *menu, int step)
             snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
         }
         break;
+    case POKOPIA_MENU_GAMEFILES: /* A or Right: ask to restart into the setup screen for newer game files */
+        if (step > 0 && pokopia_game_files_version && pokopia_game_files_from_package) {
+            menu->notice = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "Game files");
+            snprintf(menu->notice_text, sizeof menu->notice_text,
+                     "Your game was built with the Pokopia PS5 Builder. To update it, build it again from your "
+                     "newer dump (2.0.1 or 3.0.0) and copy the new game package to the PS5.");
+        } else if (step > 0 && pokopia_game_files_version) {
+            const bool ps = v->prompts == POKOPIA_PROMPTS_PLAYSTATION, cross = v->confirm == POKOPIA_CONFIRM_CROSS;
+            menu->notice = menu->ask_restart = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "Update your game files?");
+            snprintf(menu->notice_text, sizeof menu->notice_text,
+                     "Pokopia restarts to the setup screen, where you can send newer game files (2.0.1 or 3.0.0). "
+                     "Save in the game first: unsaved progress is lost. %s restarts, any other button cancels.",
+                     ps ? (cross ? "Cross" : "Circle") : "A");
+        }
+        break;
     case POKOPIA_MENU_UPDATES:
         if (step > 0) { /* A or Right opens the page */
             menu->updates = true;
@@ -661,8 +678,13 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
         const bool was_pushed = menu->held_dx || menu->held_dy;
         menu->held_dx = lx < -16000 ? -1 : lx > 16000 ? 1 : 0;
         menu->held_dy = ly > 16000 ? -1 : ly < -16000 ? 1 : 0;
+        if (menu->ask_restart && (pressed & POKOPIA_OSK_A)) {
+            menu->notice = menu->ask_restart = false;
+            *changed = true;
+            return POKOPIA_MENU_RESTART_SETUP;
+        }
         if (pressed || (pushed && !was_pushed)) {
-            menu->notice = false;
+            menu->notice = menu->ask_restart = false;
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
@@ -778,6 +800,13 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
             return "Install";
         snprintf(buffer, size, "%u installed", pokopia_dlc_count());
         return buffer;
+    case POKOPIA_MENU_GAMEFILES: {
+        if (!pokopia_game_files_version)
+            return "-";
+        size_t n = strcspn(pokopia_game_files_version, " ");
+        snprintf(buffer, size, "Pokopia %.*s", (int)(n < 12 ? n : 12), pokopia_game_files_version);
+        return buffer;
+    }
     case POKOPIA_MENU_UPDATES:
         switch (__atomic_load_n(&pokopia_update_state, __ATOMIC_ACQUIRE)) {
         case POKOPIA_UPDATE_CURRENT:
@@ -906,10 +935,10 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Controller speaker", "Vibration",
         "Frame rate cap", "Frame generation",
         "Upscaler",
-        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Updates", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates", "Close",
     };
-    /* 1.3.12: sixteen rows; a little shorter than the fourteen before so the panel still fits a 2160-row screen */
-    const int row_h = (int)(96 * s), gap = (int)(12 * s), x = (int)(60 * s), w = (int)width - 2 * x;
+    /* seventeen rows (Game files), each a little shorter than the sixteen before, so the panel still fits */
+    const int row_h = (int)(90 * s), gap = (int)(10 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     int y = border + head + (int)(40 * s);
     const int radius = (int)(16 * s);
     for (unsigned row = 0; row < POKOPIA_MENU_ROWS; ++row) {
@@ -941,7 +970,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, vx + (vw - text_width(value, 0.65f * s)) / 2, vy + vh / 2 + (int)(20 * s), value, 0.65f * s,
                   value_ink);
         if (selected) {
-            if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC) /* these only open or run */
+            if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC && row != POKOPIA_MENU_GAMEFILES) /* these only open or run */
                 draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
             draw_text(&c, vx + vw - (int)(18 * s) - text_width(">", 0.65f * s), vy + vh / 2 + (int)(20 * s), ">",
                       0.65f * s, value_ink);
@@ -973,11 +1002,11 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         fill(&c, bx, by + (int)(80 * s), bw, (int)(30 * s), band);
         const char *title = menu->notice_title;
         draw_text(&c, bx + (bw - text_width(title, 0.8f * s)) / 2, by + (int)(76 * s), title, 0.8f * s, white);
-        /* the message, word-wrapped to three lines */
+        /* the message, word-wrapped to three lines (four for a question, which has no "press any button" line) */
         const char *p = menu->notice_text;
         const int room = bw - (int)(80 * s);
-        for (int i = 0; i < 3 && *p; ++i) {
-            char line[200];
+        for (int i = 0; i < (menu->ask_restart ? 4 : 3) && *p; ++i) {
+            char line[300];
             size_t n = 0, cut = 0;
             while (p[n] && n + 1 < sizeof line) {
                 line[n] = p[n];
@@ -997,7 +1026,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
             while (*p == ' ')
                 ++p;
         }
-        static const char *const dismiss = "Press any button to continue";
+        const char *const dismiss = menu->ask_restart ? "" : "Press any button to continue";
         draw_text(&c, bx + (bw - text_width(dismiss, 0.5f * s)) / 2, by + bh - (int)(40 * s), dismiss, 0.5f * s, muted);
     }
 }
@@ -1046,7 +1075,7 @@ void pokopia_setup_draw(const PokopiaSetupView *v, uint8_t *pixels, unsigned wid
     /* card 1: the game files */
     int y = (int)(130 * s);
     round_rect(&c, x, y, w, (int)(200 * s), r, card);
-    draw_text(&c, x + (int)(36 * s), y + (int)(56 * s), "Your game files (Pokopia 2.0.1, update 655360)", 0.62f * s, ink);
+    draw_text(&c, x + (int)(36 * s), y + (int)(56 * s), "Your game files (Pokopia 2.0.1 or 3.0.0)", 0.62f * s, ink);
     check_mark(&c, x + (int)(60 * s), y + (int)(110 * s), (int)(20 * s), v->exefs);
     draw_text(&c, x + (int)(96 * s), y + (int)(124 * s), v->exefs ? "exefs found" : "exefs missing", 0.55f * s, ink);
     check_mark(&c, x + (int)(400 * s), y + (int)(110 * s), (int)(20 * s), v->romfs);

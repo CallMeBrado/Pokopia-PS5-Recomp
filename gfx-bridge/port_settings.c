@@ -13,6 +13,8 @@ PokopiaSettings pokopia_settings = {
 };
 atomic_uint pokopia_glyph_generation;
 unsigned pokopia_render_height_running = 1080;
+const char *pokopia_game_files_version; /* osk.h */
+bool pokopia_game_files_from_package;
 
 bool pokopia_settings_render_height_valid(unsigned height)
 {
