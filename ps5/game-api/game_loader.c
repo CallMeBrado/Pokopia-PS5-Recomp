@@ -403,15 +403,45 @@ done:
 const char *pokopia_game_exefs_dir;
 const char *pokopia_game_romfs_dir;
 
-/* The exact update 655360 files the shipped module was made from (loader-probe/prepare.py). */
+/* The exact files the shipped modules were made from (loader-probe/prepare.py): game 2.0.1 (update 655360) and
+ * 3.0.0. Only main differs between them. */
 static const struct {
-    const char *name, *sha256;
+    const char *name, *sha256, *sha256_300;
 } exefs_files[] = {
-    { "main", "8a8ce87b4edfce88c6260da5dd80d6cafc03a761eebc842d7a3476e353a8336f" },
-    { "sdk", "7c12078e9f853f5d77f395155f7308f264fa6e93fadaeba8dca525f4483c09b2" },
-    { "subsdk0", "2e91ffc8b6f036ffd34fdb3c3dc280dec80956308e34ea866167650842c9f3be" },
-    { "rtld", "166d3b75ec5559cd241cbacf03dbf16c267a2cbfc95c33c41ba02d3a03c5616f" },
+    { "main", "8a8ce87b4edfce88c6260da5dd80d6cafc03a761eebc842d7a3476e353a8336f",
+              "2e56e2bdb6336fe244580a9c18d34997c4bdabbe6f2af688c4acb46bde701e1a" },
+    { "sdk", "7c12078e9f853f5d77f395155f7308f264fa6e93fadaeba8dca525f4483c09b2", NULL },
+    { "subsdk0", "2e91ffc8b6f036ffd34fdb3c3dc280dec80956308e34ea866167650842c9f3be", NULL },
+    { "rtld", "166d3b75ec5559cd241cbacf03dbf16c267a2cbfc95c33c41ba02d3a03c5616f", NULL },
 };
+
+static bool pread_full(int fd, void *buffer, size_t bytes, uint64_t offset);
+
+/* Which game the player's exefs is, from main's build id: 201 (2.0.1, update 655360), 300 (3.0.0) or 0. */
+static int exefs_game;
+
+static int exefs_game_of(const char *dir)
+{
+    static const uint8_t build_201[20] = {0x76, 0xa4, 0x89, 0xf3, 0xbd, 0x36, 0x42, 0xfa, 0x5e, 0x18,
+                                          0xbd, 0x83, 0xd3, 0x2c, 0x98, 0xba, 0xcc, 0x5f, 0x7d, 0x0e};
+    static const uint8_t build_300[20] = {0x24, 0xb7, 0xf2, 0x79, 0x35, 0x53, 0xd9, 0xd2, 0x74, 0x60,
+                                          0x9f, 0xdd, 0x0d, 0xb4, 0xb9, 0x0f, 0x03, 0x2c, 0x50, 0xdb};
+    char path[600];
+    snprintf(path, sizeof path, "%s/main", dir);
+    uint8_t head[0x54];
+    const int fd = open(path, O_RDONLY);
+    const bool read = fd >= 0 && pread_full(fd, head, sizeof head, 0);
+    if (fd >= 0)
+        close(fd);
+    if (!read || memcmp(head, "NSO0", 4) != 0)
+        return 0;
+    return !memcmp(head + 0x40, build_201, 20) ? 201 : !memcmp(head + 0x40, build_300, 20) ? 300 : 0;
+}
+
+static const char *exefs_digest(size_t i)
+{
+    return exefs_game == 300 && exefs_files[i].sha256_300 ? exefs_files[i].sha256_300 : exefs_files[i].sha256;
+}
 
 typedef struct {
     uint32_t state[8];
@@ -643,7 +673,8 @@ static bool exefs_file_ok(const char *name, const char *digest, int fd, size_t s
     }
     sha256_hex(&sha, hex);
     if (strcmp(hex, digest) != 0) {
-        snprintf(why, why_size, "exefs/%s is not from Pokopia 2.0.1 update 655360", name);
+        snprintf(why, why_size, "exefs/%s is not from Pokopia %s", name,
+                 exefs_game == 300 ? "3.0.0" : "2.0.1 (update 655360)");
         return false;
     }
     exefs_mark_checked(name, st);
@@ -653,6 +684,11 @@ static bool exefs_file_ok(const char *name, const char *digest, int fd, size_t s
 /* Every exefs file the shipped module needs is there and the exact build. */
 static bool exefs_verify(const char *dir, char *why, size_t why_size)
 {
+    exefs_game = exefs_game_of(dir);
+    if (!exefs_game) {
+        snprintf(why, why_size, "exefs/main is not Pokopia 2.0.1 (update 655360) or 3.0.0 (or not a decrypted NSO)");
+        return false;
+    }
     for (size_t i = 0; i < sizeof exefs_files / sizeof exefs_files[0]; ++i) {
         char path[600];
         snprintf(path, sizeof path, "%s/%s", dir, exefs_files[i].name);
@@ -664,7 +700,7 @@ static bool exefs_verify(const char *dir, char *why, size_t why_size)
                 close(fd);
             return false;
         }
-        const bool ok = exefs_file_ok(exefs_files[i].name, exefs_files[i].sha256, fd, (size_t)st.st_size, &st, why,
+        const bool ok = exefs_file_ok(exefs_files[i].name, exefs_digest(i), fd, (size_t)st.st_size, &st, why,
                                       why_size);
         close(fd);
         if (!ok)
@@ -678,7 +714,7 @@ bool pokopia_nso_image(const char *name, void *image, size_t image_size, FILE *l
     const char *digest = NULL;
     for (size_t i = 0; i < sizeof exefs_files / sizeof exefs_files[0]; ++i)
         if (!strcmp(exefs_files[i].name, name))
-            digest = exefs_files[i].sha256;
+            digest = exefs_digest(i);
     char path[600];
     snprintf(path, sizeof path, "%s/%s", pokopia_game_exefs_dir ? pokopia_game_exefs_dir : "", name);
     if (!digest || !pokopia_game_exefs_dir) {
@@ -853,9 +889,12 @@ bool pokopia_game_boot(FILE *log)
 
     bool loaded = false;
     /* The module shipped with the store release runs on the player's own exefs and romfs. */
-    char port[600];
+    /* One shipped module per game version: pokopia-game.elf (2.0.1) and pokopia-game-300.elf (3.0.0), picked by
+     * the player's exefs. */
+    char port[600], port_300[600];
     snprintf(port, sizeof port, "%s/%s", POKOPIA_PORT_DIR, POKOPIA_GAME_MODULE_FILE);
-    const bool have_port = access(port, R_OK) == 0;
+    snprintf(port_300, sizeof port_300, "%s/%s", POKOPIA_PORT_DIR, POKOPIA_GAME_MODULE_FILE_300);
+    const bool have_port = access(port, R_OK) == 0 || access(port_300, R_OK) == 0;
     const char *exefs = have_port ? find_dump_folder("exefs", "main") : NULL;
     const char *romfs = have_port ? find_dump_folder("romfs", "LI_C0_R.IDX") : NULL;
     if (have_port && log)
@@ -863,6 +902,11 @@ bool pokopia_game_boot(FILE *log)
     bool dump_ok = exefs && romfs;
     if (dump_ok && !(dump_ok = exefs_verify(exefs, error, sizeof error)) && log)
         fprintf(log, "Pokopia: your exefs can't be used: %s\n", error);
+    if (dump_ok && exefs_game == 300) {
+        memcpy(port, port_300, sizeof port);
+        if (log)
+            fprintf(log, "Pokopia: your game files are version 3.0.0\n");
+    }
     if (dump_ok) {
         if (pokopia_game_load(port, error, sizeof error)) {
             pokopia_game_dir = POKOPIA_PORT_DIR;

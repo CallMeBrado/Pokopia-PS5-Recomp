@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "../../ps5/game-api/pokopia_game_api.h"
+#include "main300_addresses.h"
 #if defined(__PROSPERO__)
 #include "../../gfx-bridge/telemetry.h"
 #endif
@@ -98,6 +99,35 @@
 #define POKOPIA_NV_INITIALIZE_DEFAULT (pokopia_game->nv_initialize_default)
 #define POKOPIA_NV_INITIALIZE_DEVTOOLS (pokopia_game->nv_initialize_devtools)
 #define POKOPIA_THREAD_CREATE (pokopia_game->thread_create)
+
+/* Game 3.0.0: the port names main's code and data by their 2.0.1 addresses (update 655360). main_addr gives where one
+ * is in the game that runs; main_addr_201 names an address the game hands over (a hook site, a return address) by its
+ * 2.0.1 address, so the hooks keep their 2.0.1 switches. Everything else (sdk, subsdk0, rtld) is the same in 3.0.0. */
+static bool game_is_300(void)
+{
+    static int is_300 = -1;
+    if (is_300 < 0)
+        is_300 = pokopia_game && pokopia_game->game_version && !strncmp(pokopia_game->game_version, "3.", 2);
+    return is_300 > 0;
+}
+
+static uint64_t main_addr(uint64_t address)
+{
+    if (game_is_300())
+        for (size_t i = 0; i < sizeof pokopia_main300 / sizeof pokopia_main300[0]; ++i)
+            if (pokopia_main300[i].v201 == address)
+                return pokopia_main300[i].v300;
+    return address;
+}
+
+static uint64_t main_addr_201(uint64_t address)
+{
+    if (game_is_300() && address >> 32 == 0x71)
+        for (size_t i = 0; i < sizeof pokopia_main300 / sizeof pokopia_main300[0]; ++i)
+            if (pokopia_main300[i].v300 == address)
+                return pokopia_main300[i].v201;
+    return address;
+}
 #define POKOPIA_THREAD_DESTROY (pokopia_game->thread_destroy)
 #define POKOPIA_GS_FLAG (pokopia_game->gs_flag)
 #define POKOPIA_NV_DRIVER_SLOT (pokopia_game->nv_driver_slot)
@@ -1501,7 +1531,7 @@ static void *prof_main(void *unused)
              * text) and 0x71036bbff0 (message templates); the light bar takes
              * the colour of a Pokemon name in either. Diagnostics log every
              * change (first 100). */
-            static const uint64_t slots[2] = {UINT64_C(0x71036bdff0), UINT64_C(0x71036bbff0)};
+            const uint64_t slots[2] = {main_addr(UINT64_C(0x71036bdff0)), main_addr(UINT64_C(0x71036bbff0))};
             static char last[2][48];
             static unsigned changes;
             for (int k = 0; k < 2; ++k) {
@@ -2665,7 +2695,7 @@ static uint64_t resolve_sync_thread(void *opaque, uint32_t handle)
 /* The verified 655360 lift exposes the KTGL sites from games/pkp/main.sites. */
 static void copy_render_view_sizes(uint64_t address)
 {
-    const uint64_t view_config = UINT64_C(0x7103561880);
+    const uint64_t view_config = main_addr(UINT64_C(0x7103561880));
     enum { VIEW_STRIDE = 28, MAX_SIZE = 24, CURRENT_SIZE = 32,
            MAX_LEVEL = 41, CURRENT_LEVEL = 42, SPLIT_VIEW = 562 };
     const uint64_t view = rd64(view_config);
@@ -2918,7 +2948,9 @@ static void pad_publish_record(uint64_t record)
 static uint64_t pad_find_record(uint32_t id)
 {
     const uint64_t heap_end = POKOPIA_BOOT_HEAP_BASE + pokopia_boot_heap_size();
-    const uint64_t lo = UINT64_C(0x7880000000), hi = UINT64_C(0x78a0000000) < heap_end ? UINT64_C(0x78a0000000) : heap_end;
+    /* 3.0.0: its bigger startup arenas moved the voice banks up past 0x78a0000000 */
+    const uint64_t top = game_is_300() ? UINT64_C(0x78c0000000) : UINT64_C(0x78a0000000);
+    const uint64_t lo = UINT64_C(0x7880000000), hi = top < heap_end ? top : heap_end;
     for (uint64_t region = lo; region < hi;) {
         void *start = NULL, *end = NULL;
         int32_t protection = 0;
@@ -2978,7 +3010,7 @@ static void pad_sound_started(Ctx *context)
     uint32_t id;
     memcpy(&id, (const void *)(uintptr_t)(context->x[1] + 4), 4);
     /* cries, and the call for attention (in case its sample has an id of its own) */
-    if (context->x[30] != PAD_CRY_SITE && id != PAD_CALL_ID)
+    if (main_addr_201(context->x[30]) != PAD_CRY_SITE && id != PAD_CALL_ID)
         return;
     if (!atomic_flag_test_and_set(&pad_worker_started))
         pthread_create(&pad_worker_thread, NULL, pad_worker, NULL);
@@ -3116,6 +3148,7 @@ int pokopia_padspk_pull(int16_t *out, uint32_t frames)
 
 int nx_site_midhook(Ctx *context, uint64_t address)
 {
+    address = main_addr_201(address); /* 3.0.0: the hooks below name 2.0.1's sites */
     if (address == UINT64_C(0x710123587c)) {
         pad_sound_block(context);
         return 0;
@@ -7616,7 +7649,7 @@ void guest_svc(Ctx *context, uint32_t number)
         (pokopia_debug_flags & POKOPIA_DEBUG_FRAME_TRACE) &&
         !atomic_load_explicit(&wait_work_finished, memory_order_relaxed) && pokopia_trace_guest_tid() == 1;
     const uint64_t sleep_caller = trace_sleep || profile_sleep ? trace_sleep_caller(context) : 0;
-    const bool profile_gate = profile_sleep && sleep_caller == UINT64_C(0x71008832b0);
+    const bool profile_gate = profile_sleep && main_addr_201(sleep_caller) == UINT64_C(0x71008832b0);
     const uint64_t wait_key = trace_render_wait || trace_worker_wait ? context->x[1] : 0;
     if (trace_render_wait)
         atomic_store_explicit(&trace_render_wait_key, wait_key, memory_order_release);
@@ -7908,6 +7941,7 @@ void call_indirect(Ctx *context, uint64_t address)
 #ifdef POKOPIA_BOOT_PROBE
 int nx_hook_entry(Ctx *context, uint64_t address)
 {
+    address = main_addr_201(address); /* 3.0.0: the hooks below name 2.0.1's sites */
 #ifdef POKOPIA_GFX
     if (address == UINT64_C(0x7101189e40)) /* KTSL2 Play */
         pad_sound_started(context);

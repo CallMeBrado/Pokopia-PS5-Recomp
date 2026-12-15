@@ -8,7 +8,9 @@ import subprocess
 import sys
 
 RTLD_HASH = "166d3b75ec5559cd241cbacf03dbf16c267a2cbfc95c33c41ba02d3a03c5616f"
-MAIN_BUILD_ID = bytes.fromhex("76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e")
+# main of game 2.0.1 (update 655360) or 3.0.0: rtld is the same in both
+MAIN_BUILD_IDS = (bytes.fromhex("76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e"),
+                  bytes.fromhex("24b7f2793553d9d274609fdd0db4b90f032c50db"))
 BASES = (0x7700000000, 0x2000000000)
 
 
@@ -27,9 +29,9 @@ def main():
         header = source.read(0x54)
     rtld = (args.exefs / "rtld").resolve()
     raw = rtld.read_bytes()
-    if (header[:4] != b"NSO0" or header[0x40:] != MAIN_BUILD_ID
+    if (header[:4] != b"NSO0" or header[0x40:] not in MAIN_BUILD_IDS
             or hashlib.sha256(raw).hexdigest() != RTLD_HASH):
-        parser.error("the input must match the Pokopia update 655360 build")
+        parser.error("the input must match Pokopia 2.0.1 (update 655360) or 3.0.0")
 
     image = bytearray(0x10008)
     for segment in nso_info(raw)["segments"]:

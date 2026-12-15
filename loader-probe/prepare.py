@@ -8,7 +8,9 @@ import struct
 import sys
 
 MODULES = (
-    ("main", 0x7100000000, "8a8ce87b4edfce88c6260da5dd80d6cafc03a761eebc842d7a3476e353a8336f"),
+    # main: game 2.0.1 (update 655360) or 3.0.0; sdk, subsdk0 and rtld are the same in both
+    ("main", 0x7100000000, ("8a8ce87b4edfce88c6260da5dd80d6cafc03a761eebc842d7a3476e353a8336f",
+                            "2e56e2bdb6336fe244580a9c18d34997c4bdabbe6f2af688c4acb46bde701e1a")),
     ("sdk", 0x7500000000, "7c12078e9f853f5d77f395155f7308f264fa6e93fadaeba8dca525f4483c09b2"),
     ("subsdk0", 0x7600000000, "2e91ffc8b6f036ffd34fdb3c3dc280dec80956308e34ea866167650842c9f3be"),
     ("rtld", 0x7700000000, "166d3b75ec5559cd241cbacf03dbf16c267a2cbfc95c33c41ba02d3a03c5616f"),
@@ -21,9 +23,10 @@ def page_end(address):
 
 def write_process_profile(exefs, output):
     raw = (exefs / "main.npdm").read_bytes()
-    digest = "de024cc0dcdf3480b1fca447344fce0a35f49aaffe842c25e5fb4c6d359d42b4"
-    if hashlib.sha256(raw).hexdigest() != digest or raw[:4] != b"META":
-        raise ValueError("main.npdm does not match Pokopia update 655360")
+    digests = ("de024cc0dcdf3480b1fca447344fce0a35f49aaffe842c25e5fb4c6d359d42b4",   # 2.0.1 (655360)
+               "6fb76f130679df1a4d91bf4fc48e993f282c40ab610add5907985c50e878a6c7")   # 3.0.0
+    if hashlib.sha256(raw).hexdigest() not in digests or raw[:4] != b"META":
+        raise ValueError("main.npdm does not match Pokopia 2.0.1 (update 655360) or 3.0.0")
 
     # META points to ACI0, whose KAC lists the process thread capabilities.
     aci, aci_size = struct.unpack_from("<II", raw, 0x70)
@@ -75,8 +78,8 @@ def main():
     entries = []
     for name, base, digest in MODULES:
         raw = (args.exefs / name).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != digest:
-            parser.error(f"{name} does not match the exact Pokopia 2.0.1 update 655360 build")
+        if hashlib.sha256(raw).hexdigest() not in ((digest,) if isinstance(digest, str) else digest):
+            parser.error(f"{name} does not match Pokopia 2.0.1 (update 655360) or 3.0.0")
         info = nso_info(raw)
         if name == "sdk":
             sdk = Image.from_nso(raw, base, name)

@@ -70,6 +70,10 @@ DOWNLOADS = {
     # world white with black objects (issue #6).
     "extra_shaders": ("https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/download/extra-shaders-1/extra-shaders-1.zip",
                       "6a3fcd7836e7782f23e355cdc05c3e22683c8c522d3326169542b79a47f8fba3", "extra-shaders-1.zip"),
+    # Game 3.0.0: Recompia (Dittobyte/Recompia, GPL-3.0) carries the lifter and shader tools that know 3.0.0's main
+    # and shaders (switch2-recomp stopped at 2.0.1). Only its tools folder is used.
+    "recompia": ("https://github.com/Dittobyte/Recompia/releases/download/v0.25.5/Recompia-0.25.5-windows-x64.zip",
+                 "569cb2a961ce74a49c21f1fe5053ceb0ee1a8b62c9cd6facc4116774a09e9387", "Recompia-0.25.5-windows-x64.zip"),
     "ufs2tool": ("https://github.com/SvenGDK/UFS2Tool/releases/download/v4.1/win-x64-selfcontained.zip",
                  "e772e1bbef2609c1afb19ae9d5acccc0b62770c88a3494bca525e4116846628b", "UFS2Tool-4.1-win-x64.zip"),
 }
@@ -85,7 +89,18 @@ DUMP_SHA256 = {
     "main.npdm": "de024cc0dcdf3480b1fca447344fce0a35f49aaffe842c25e5fb4c6d359d42b4",
 }
 
-# name, NSO, guest base, NxModule index, shards, lifter ("upstream" 0.2.0 or "release" 0.1.1)
+# The supported games (main build id -> what differs). Only main changed in 3.0.0: sdk, subsdk0 and rtld are the same.
+GAMES = {
+    MAIN_BUILD_ID: {"key": "201", "name": DUMP_VERSION, "marker": "2.0.1 (655360)", "sha256": DUMP_SHA256},
+    "24b7f2793553d9d274609fdd0db4b90f032c50db": {
+        "key": "300", "name": "3.0.0", "marker": "3.0.0",
+        "sha256": dict(DUMP_SHA256, **{
+            "main": "2e56e2bdb6336fe244580a9c18d34997c4bdabbe6f2af688c4acb46bde701e1a",
+            "main.npdm": "6fb76f130679df1a4d91bf4fc48e993f282c40ab610add5907985c50e878a6c7"})},
+}
+SUPPORTED = " or ".join(g["name"] for g in GAMES.values())
+
+# name, NSO, guest base, NxModule index, shards, lifter ("upstream" 0.2.0 or "release" 0.1.1; 3.0.0's main: Recompia)
 LIFTS = [
     ("subsdk0", 0x7600000000, 2, 4, "upstream"),
     ("main", 0x7100000000, 0, 230, "upstream"),
@@ -275,8 +290,13 @@ class Builder:
         self.source = Path(a.source).resolve() if a.source else APP / "source"
         self.recomp_dir = Path(a.recomp).resolve() if a.recomp else None
         self.shader_pack = Path(a.shader_pack).resolve() if a.shader_pack else None
-        self.exefs = self.dump / "updates" / GAME_VERSION / "exefs"
-        self.romfs = self.dump / "updates" / GAME_VERSION / "romfs"
+        # base\ + updates\655360\ (2.0.1), or a folder that holds exefs\ and romfs\ itself (an extracted .nup)
+        if (self.dump / "exefs" / "main").is_file():
+            self.exefs, self.romfs = self.dump / "exefs", self.dump / "romfs"
+        else:
+            self.exefs = self.dump / "updates" / GAME_VERSION / "exefs"
+            self.romfs = self.dump / "updates" / GAME_VERSION / "romfs"
+        self.game = None
         self.src = self.work / "src"
         self.done_dir = self.work / "done"
         self.runner = None
@@ -306,19 +326,28 @@ class Builder:
         head = (self.exefs / "main").read_bytes()[:0x60] if (self.exefs / "main").is_file() else b""
         if head[:4] != b"NSO0":
             raise Fail("exefs\\main is not a decrypted NSO. Extract the game files with your own keys first.")
-        if head[0x40:0x54].hex() != MAIN_BUILD_ID:
+        self.game = GAMES.get(head[0x40:0x54].hex())
+        if not self.game:
             raise Fail(f"This is a different version of the game (main build ID {head[0x40:0x54].hex()}). "
-                       f"The builder supports Pokopia {DUMP_VERSION}.")
-        names = list(DUMP_SHA256)
+                       f"The builder supports Pokopia {SUPPORTED}.")
+        names = list(self.game["sha256"])
         for i, name in enumerate(names):
             progress("verify", i, len(names), f"Checking your game files: {name}")
             path = self.exefs / name
             if not path.is_file():
                 raise Fail(f"exefs\\{name} is missing. Pick the exefs of a complete dump.")
-            if sha256(path) != DUMP_SHA256[name]:
-                raise Fail(f"exefs\\{name} does not match Pokopia {DUMP_VERSION}. Re-dump the game, or check that "
-                           f"update {GAME_VERSION} is installed.")
-        progress("verify", len(names), len(names), f"Game files match Pokopia {DUMP_VERSION}")
+            if sha256(path) != self.game["sha256"][name]:
+                raise Fail(f"exefs\\{name} does not match Pokopia {self.game['name']}. Re-dump the game.")
+        progress("verify", len(names), len(names), f"Game files match Pokopia {self.game['name']}")
+
+    def identify(self):
+        """The game of the dump (verify may have run in an earlier session)."""
+        if self.game is None:
+            head = (self.exefs / "main").read_bytes()[:0x60]
+            self.game = GAMES.get(head[0x40:0x54].hex())
+            if not self.game:
+                raise Fail(f"This is a different version of the game. The builder supports Pokopia {SUPPORTED}.")
+        return self.game
 
     # --- downloads ----------------------------------------------------------------------------
     def fetch(self, key):
@@ -376,6 +405,28 @@ class Builder:
                 raise Fail(f"{self.recomp / need} is missing; delete {self.recomp} and run again.")
         self.zig = self.recomp / "tools/build/zig/zig.exe"
         self.release_recomp = self.recomp / "tools/build/recomp"
+        self.recompia = None
+        if self.identify()["key"] == "300":
+            # 3.0.0: Recompia's lifter (main), shader tools and recomp headers, from its release's tools folder
+            self.recompia = self.cache / "Recompia-0.25.5"
+            if not (self.recompia / ".complete").exists():
+                archive = self.fetch("recompia")
+                progress("tools", 0, 1, "Unpacking Recompia's tools (game 3.0.0)")
+                if self.recompia.exists():
+                    shutil.rmtree(self.recompia)
+                with zipfile.ZipFile(archive) as z:
+                    keep = ("tools/build/recomp/", "tools/shaders/", "tools/spirv_harness/", "tools/build/dump_hashes.json")
+                    members = [m for m in z.infolist() if m.filename.split("/", 1)[-1].startswith(keep)]
+                    for i, member in enumerate(members):
+                        if i % 50 == 0:
+                            self.runner.check()
+                            progress("tools", i, len(members), f"Unpacking Recompia's tools: {i} of {len(members)} files")
+                        z.extract(member, self.cache)
+                (self.recompia / ".complete").write_text("ok\n")
+            for need in ("tools/build/recomp/nxrecomp", "tools/build/recomp/include", "tools/spirv_harness/spirv_harness.exe",
+                         "tools/shaders/extract_corpus.py"):
+                if not (self.recompia / need).exists():
+                    raise Fail(f"{self.recompia / need} is missing; delete {self.recompia} and run again.")
         self.env["ZIG_GLOBAL_CACHE_DIR"] = str(self.work / "zig-cache")
         self.env["ZIG_LOCAL_CACHE_DIR"] = str(self.work / "zig-cache")
 
@@ -437,6 +488,8 @@ class Builder:
             shutil.rmtree(out)
         out.mkdir(parents=True)
         recomp = self.upstream_recomp if lifter == "upstream" else self.release_recomp
+        if name == "main" and self.recompia:
+            recomp = self.recompia / "tools/build/recomp"     # 3.0.0's main: Recompia's lifter
         args = ["lift", str(self.exefs / name), str(out), "--name", name, "--base", hex(base), "--index", str(index),
                 "--game", "pkp", "--shards", str(shards), "--jobs", str(self.jobs)]
         if sites:
@@ -453,7 +506,14 @@ class Builder:
         for i, (name, base, index, shards, lifter) in enumerate(LIFTS):
             progress("lift", i, len(LIFTS), f"Translating the game code: {name} ({i + 1} of {len(LIFTS)})")
             sites = None
-            if name == "main":
+            if name == "main" and self.recompia:
+                # 3.0.0: upstream's and the port's sites moved to 3.0.0's addresses (main300.sites)
+                sites = self.work / "lift" / "main.sites"
+                sites.parent.mkdir(parents=True, exist_ok=True)
+                merged = (HERE / "main300.sites").read_text()
+                if not sites.exists() or sites.read_text() != merged:
+                    sites.write_text(merged)
+            elif name == "main":
                 # upstream's sites plus the port's own (main-port.sites: the controller speaker hooks)
                 sites = self.work / "lift" / "main.sites"
                 sites.parent.mkdir(parents=True, exist_ok=True)
@@ -508,7 +568,7 @@ class Builder:
             self.mark("shaders")
             return
         corpus, spirv, pack = self.work / "corpus", self.work / "spirv", self.work / "shaders"
-        tools = self.recomp / "tools"
+        tools = (self.recompia or self.recomp) / "tools"    # 3.0.0: Recompia's shader tools know its shaders
         if not (corpus / ".complete").exists():
             progress("shaders", 0, 3, "Finding the game's shaders")
             if corpus.exists():
@@ -639,7 +699,11 @@ class Builder:
             "lift": {n: str(self.work / "lift" / n) for n, *_ in LIFTS},
             "modules_dir": str(self.src / "loader-probe/generated"), "shader_cache": str(self.work / "shaders"),
             "icon": str(self.icon_path()), "work": str(self.work / "build"), "out": str(self.out),
+            "game_version": self.identify()["marker"],
         }
+        if self.recompia:   # 3.0.0: main compiles against Recompia's recomp headers, without the 2.0.1 lift patches
+            config["main_include"] = str(self.recompia / "tools/build/recomp/include")
+            config["lift_patches"] = False
         cfg = self.work / "winbuild.json"
         cfg.write_text(json.dumps(config, indent=1), encoding="utf-8")
         counts = re.compile(r"^\S+ (.+?): (\d+)/(\d+)$")
@@ -878,7 +942,7 @@ class Builder:
             self.verify()
             self.mark("verify")
         self.tools()
-        stamp = {"format": FORMAT, "main_build_id": MAIN_BUILD_ID, "dump": str(self.dump)}
+        stamp = {"format": FORMAT, "main_build_id": self.identify()["key"], "dump": str(self.dump)}
         old = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.exists() else None
         if old != stamp:
             for d in ("src", "lift", "corpus", "spirv", "shaders", "build", "title"):

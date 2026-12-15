@@ -127,7 +127,9 @@ class Build:
         raw.update(json.loads(Path(config_path).read_text(encoding="utf-8")))
         self.cfg = {}
         for key, value in raw.items():
-            if value == "":
+            if key in ("game_version", "lift_patches"):   # plain values, not paths
+                self.cfg[key] = value
+            elif value == "":
                 self.cfg[key] = None
             elif isinstance(value, dict):
                 self.cfg[key] = {k: (base / v).resolve() for k, v in value.items()}
@@ -282,15 +284,20 @@ class Build:
         for name, lift in self.cfg["lift"].items():
             if not lift.is_dir():
                 raise Fail(f"missing lifted module {name}: {lift}")
-            if name == "main":
+            # Game 3.0.0's main (Recompia's lifter): its own recomp headers, and none of the 2.0.1 lift patches
+            # or packed-float units (they name 2.0.1's generated units).
+            v3_main = name == "main" and "main_include" in self.cfg
+            if name == "main" and self.cfg.get("lift_patches", True):
                 self.run([sys.executable, str(HERE / "patch-lift.py"), str(lift),
                           str(packed / "obj-main/c_112.o")], "patch-lift")
-            obj = packed / f"obj-{name}"
+            obj = packed / f"obj-{name}" if not v3_main else self.work / "obj-main300"
             units = []
             for source in sorted(lift.glob("*.cpp")):
                 extra = ["-I", str(packed / "include")]
                 obj_dir = obj
-                if name == "main" and source.stem in PACKED_UNITS:
+                if v3_main:
+                    extra = ["-I", str(self.cfg["main_include"])]
+                elif name == "main" and source.stem in PACKED_UNITS:
                     extra = ["-DPOKOPIA_PACKED_FLOAT32"] + extra
                     obj_dir = packed / "obj"
                 units.append((source, obj_dir / (source.stem + ".o"), extra + flags))
@@ -298,12 +305,17 @@ class Build:
             self.archive([u[1] for u in units], self.work / f"libpokopia-{name}-ps5.a")
         self.build_glue()
 
+    def version_define(self):
+        """The game version the module reports (game_exports.cpp POKOPIA_GAME_VERSION)."""
+        return '-DPOKOPIA_GAME_VERSION="%s"' % self.cfg.get("game_version", "2.0.1 (655360)")
+
     def build_glue(self):
         """compile-game.sh's glue: the game side of ps5/game-api and the recompiled rtld."""
         arch, defs, incs = self.ps5_flags()
         obj = self.work / "obj/game-glue"
         units = [(REPO / "ps5/game-api/game_exports.cpp", obj / "game_exports.o",
-                  ["-std=c++20", "-fno-exceptions", "-fno-rtti"] + arch + ["-I", str(self.cfg["recomp_include"])]),
+                  ["-std=c++20", "-fno-exceptions", "-fno-rtti", self.version_define()] + arch
+                  + ["-I", str(self.cfg["recomp_include"])]),
                  (REPO / "cpu-probe/generated/rtld_7700000000.c", obj / "rtld_7700000000.o",
                   ["-std=gnu11"] + arch + defs + incs)]
         self.compile_all(units, "game glue")
@@ -407,7 +419,7 @@ class Build:
         arch, defs, incs = self.ps5_flags()
         obj = self.work / "obj/game-module"
         units = [(REPO / "ps5/game-api/game_exports.cpp", obj / "game_exports.o",
-                  ["-std=c++20", "-fno-exceptions", "-fno-rtti", "-DPOKOPIA_GAME_MODULE"] + arch
+                  ["-std=c++20", "-fno-exceptions", "-fno-rtti", "-DPOKOPIA_GAME_MODULE", self.version_define()] + arch
                   + ["-I", str(c["recomp_include"])]),
                  (REPO / "cpu-probe/generated/rtld_7700000000.c", obj / "rtld_7700000000.o",
                   ["-std=gnu11"] + arch + defs + incs)]
@@ -442,7 +454,7 @@ class Build:
             link_or_copy(c["shader_cache"] / name, folder / "shaders" / name)
         api = re.search(r"#define POKOPIA_GAME_API_VERSION (\d+)u",
                         (REPO / "ps5/game-api/pokopia_game_api.h").read_text(encoding="utf-8")).group(1)
-        marker = {"format": 1, "api": int(api), "package": package_id, "game_version": "2.0.1 (655360)",
+        marker = {"format": 1, "api": int(api), "package": package_id, "game_version": self.cfg.get("game_version", "2.0.1 (655360)"),
                   "built": built.isoformat(timespec="seconds"), "module_sha256": digest}
         # The store's folder setup looks for this file at the top of the folder the player picks.
         (root / "pokopia-game.json").write_text(json.dumps(marker, indent=1) + "\n", encoding="utf-8")

@@ -118,6 +118,7 @@ extern const char *pokopia_game_dir;
  * each with pokopia-game.elf, modules/, shaders/ and optionally romfs/. */
 #define POKOPIA_GAME_PACKAGE_ROOT "/app0/game"
 #define POKOPIA_GAME_MODULE_FILE "pokopia-game.elf"
+#define POKOPIA_GAME_MODULE_FILE_300 "pokopia-game-300.elf" /* the shipped module for game 3.0.0 */
 #include <stdbool.h>
 #include <stdio.h>
 /* Pick the newest package in POKOPIA_GAME_PACKAGE_ROOT that loads and matches this

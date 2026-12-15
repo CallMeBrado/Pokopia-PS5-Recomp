@@ -3,6 +3,7 @@ boot/host.c
 boot/host.h
 boot/r41-cold-check/boot_budget.c
 boot/r41-cold-check/loader_native.c
+boot/r41-cold-check/main300_addresses.h
 cpu-probe/generate.py
 gfx-bridge/account.c
 gfx-bridge/account.h

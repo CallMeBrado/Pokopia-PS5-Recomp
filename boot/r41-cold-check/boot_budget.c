@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "boot.h"
+#include "../../ps5/game-api/pokopia_game_api.h"
 #include "../../horizon/get_info.h"
 #include "../../horizon/heap.h"
 #ifdef POKOPIA_SPARSE_HEAP
@@ -219,7 +220,10 @@ bool pokopia_boot_init(FILE *log, uint64_t mapped_bytes)
     /* PS5: 12288 MiB direct, ~11 GiB mappable (phase-0 probe). Give RADV and
      * the host copies of guest textures 4 GiB and the guest 8 GiB, the size
      * the probe mapped at the heap base. Stock (unpatched) game arenas. */
-    const uint64_t graphics_reserve = UINT64_C(4096) * 1024 * 1024;
+    /* Game 3.0.0: its startup arenas grew by about 291 MiB over 2.0.1 and no longer fit the 8 GiB guest (main
+     * returned during init), so the guest gets 512 MiB more. */
+    const bool game_300 = pokopia_game && pokopia_game->game_version && !strncmp(pokopia_game->game_version, "3.", 2);
+    const uint64_t graphics_reserve = (game_300 ? UINT64_C(3584) : UINT64_C(4096)) * 1024 * 1024;
 #else
     /* With 4608 MiB direct, expose 3306 MiB to Horizon. The fixed startup
      * arenas pass at 3290 MiB on the desktop profile, leaving 16 MiB here. */
