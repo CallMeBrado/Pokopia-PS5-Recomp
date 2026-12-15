@@ -13,6 +13,12 @@ if [ -f "$notes" ]; then
     cat "$notes"
     echo
 fi
-echo "_Needs your own dump of Pokopia ${game:-2.0.1} (update 655360); no game files are included. Install"
+# 1.4.0 and later run game 3.0.0 too (older releases keep their 2.0.1-only line)
+if [ "$(printf '%s\n' 1.4.0 "$version" | sort -V | head -n 1)" = 1.4.0 ]; then
+    needs="Pokopia 2.0.1 or 3.0.0"
+else
+    needs="Pokopia ${game:-2.0.1} (update 655360)"
+fi
+echo "_Needs your own dump of $needs; no game files are included. Install"
 echo "\"Pokopia (PS5)\" from RecompStore and add your dump's exefs and romfs, or build the whole title"
 echo "yourself with PokopiaPS5Builder-${version}.exe._"
