@@ -4343,7 +4343,10 @@ static bool execute_nvn_sync(void *opaque, void *object, bool wait)
      * it while the game goes on; deferring it to the game's wait (or to the
      * present) made every sync wait include the whole batch (~1 s of
      * nvnSyncWait per 5 s outdoors once nothing else submitted mid-frame). */
-    if (!(pokopia_debug_flags & 2) && pokopia_live_generic_batch_count() >= ((pokopia_debug_flags & 4) ? 1u : 32u))
+    /* In 3.0.0 the village can reach this fence with 24-31 draws pending.
+     * Submit them here to overlap GPU work with replay, while still deferring tiny batches. */
+    const unsigned min_draws = game_is_300() ? 16u : 32u;
+    if (!(pokopia_debug_flags & 2) && pokopia_live_generic_batch_count() >= ((pokopia_debug_flags & 4) ? 1u : min_draws))
         pokopia_vk_flush_pending(POKOPIA_FLUSH_SYNC);
     if (!wait && pokopia_live_generic_batch_open() && deferred_sync_count < 256) {
         if (!sync_next_fence(adapter, sync))
