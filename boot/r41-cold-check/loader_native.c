@@ -6049,7 +6049,7 @@ static bool dispatch_graphics_inner(Ctx *context, uint64_t address)
             extern void (*pokopia_vk_program_missing_hook)(const NvnFrontShaderData *, const char *);
             pokopia_vk_program_missing_hook = save_missing_shader;
             extern void (*pokopia_vk_program_used_hook)(const char *);
-            pokopia_vk_program_used_hook = note_used_shader;
+            pokopia_vk_program_used_hook = NULL;
         }
         {
             extern uint64_t pokopia_guest_import_base, pokopia_guest_import_size;
