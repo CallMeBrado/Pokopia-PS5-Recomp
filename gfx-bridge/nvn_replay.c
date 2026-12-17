@@ -1546,6 +1546,23 @@ static void patched_uniform(PokopiaGenericUniform *uniform, unsigned slot, const
     uniform->data.data = copies[slot];
 }
 
+/* 1.4.1: a colour clear the replay cannot model is skipped (logged once per reason)
+ * instead of stopping the game; 3.0.0 stopped here after long play. Its command
+ * memory is still charged, so the game's accounting matches the SDK's. */
+static NvnFrontReplyKind skip_clear(NvnReplay *replay, Recording *recording, uint64_t encoder, const char *reason)
+{
+    NvnFrontCommandBufferInfo command;
+    const uint32_t command_bytes = nvn_front_get_command_buffer(replay->config.front, encoder, &command) &&
+                                   command.recording_mode > 4 ? 48 : 56;
+    if (!charge_recording(replay, recording, command_bytes, 0)) {
+        nvn_replay_boundary_reason = replay->memory_request.function ? NULL :
+            "clear color: command memory full and no memory callback";
+        return NVN_FRONT_BOUNDARY;
+    }
+    note_skip(reason);
+    return NVN_FRONT_HANDLED;
+}
+
 static NvnFrontReplyKind record_clear(NvnReplay *replay, const uint64_t x[32])
 {
     Recording *recording = *find_recording(replay, x[0]);
@@ -1555,19 +1572,19 @@ static NvnFrontReplyKind record_clear(NvnReplay *replay, const uint64_t x[32])
     if (!mask)
         return NVN_FRONT_HANDLED;
     if (mask > 15)
-        return NVN_FRONT_BOUNDARY;
+        return skip_clear(replay, recording, x[0], "ClearColor skipped: channel mask above 15");
     NvnFrontTextureInfo texture;
     if (!get_color_target(replay, recording->device, recording->targets[index], &texture))
         return NVN_FRONT_INVALID_GUEST;
     if (texture.create_info.config.depth != 1)
-        return NVN_FRONT_BOUNDARY;
+        return skip_clear(replay, recording, x[0], "ClearColor skipped: layered or 3D colour target");
     const NvnFrontTextureConfig *config = &texture.create_info.config;
     const VkRect2D area = clear_area(recording, config);
     if (area.offset.x || area.offset.y || area.extent.width != config->width || area.extent.height != config->height) {
         NvnFrontDeviceModes modes;
         if (!nvn_front_get_device_modes(replay->config.front, recording->device, &modes) ||
             modes.window_origin != NVN_FRONT_WINDOW_ORIGIN_UPPER_LEFT)
-            return NVN_FRONT_BOUNDARY;
+            return skip_clear(replay, recording, x[0], "ClearColor skipped: scissored clear with lower-left origin");
     }
     Operation operation = { .kind = OP_CLEAR, .data.clear = {
         .address = recording->targets[index], .native = texture.native, .mask = mask, .area = area,
@@ -1582,7 +1599,10 @@ static NvnFrontReplyKind record_clear(NvnReplay *replay, const uint64_t x[32])
     const uint32_t command_bytes = command.recording_mode <= 4 ? 56 : 48;
     if (!area.extent.width || !area.extent.height)
         return charge_recording(replay, recording, command_bytes, 0) ? NVN_FRONT_HANDLED : NVN_FRONT_BOUNDARY;
-    return append_metered(replay, recording, &operation, command_bytes, 0);
+    const NvnFrontReplyKind result = append_metered(replay, recording, &operation, command_bytes, 0);
+    if (result != NVN_FRONT_BOUNDARY || replay->memory_request.function)
+        return result; /* recorded, or the loader grows command memory and retries */
+    return skip_clear(replay, recording, x[0], "ClearColor skipped: recording it failed without a memory request");
 }
 
 static VkRect2D clear_area(const Recording *recording, const NvnFrontTextureConfig *config)
@@ -3320,10 +3340,23 @@ static NvnFrontReplyKind record_sync(NvnReplay *replay, const uint64_t x[32], bo
     void *sync = get_sync(&replay->config, r->device, x[1]);
     if (!sync)
         return NVN_FRONT_INVALID_GUEST;
-    if (!wait && ((uint32_t)x[2] || (uint32_t)x[3] > 1))
+    /* 1.4.1: the replay signals a fence once all earlier work is done. That also
+     * satisfies GRAPHICS_WORLD_SPACE_COMPLETE (condition 1), only later; unknown
+     * flag bits are ignored. 3.0.0 stopped here after long play. */
+    if (!wait && (uint32_t)x[2] > 1) {
+        nvn_replay_boundary_reason = "fence sync: unknown condition";
         return NVN_FRONT_BOUNDARY;
+    }
+    if (!wait && (uint32_t)x[2])
+        note_skip("FenceSync world-space condition signalled at full completion");
+    if (!wait && (uint32_t)x[3] > 1)
+        note_skip("FenceSync unknown flag bits ignored");
     Operation operation = {.kind = OP_SYNC, .data.sync = {x[1], sync, wait}};
-    return append_metered(replay, r, &operation, 0, 16);
+    const NvnFrontReplyKind result = append_metered(replay, r, &operation, 0, 16);
+    if (result == NVN_FRONT_BOUNDARY && !replay->memory_request.function)
+        nvn_replay_boundary_reason = wait ? "wait sync: recording failed without a memory request"
+                                          : "fence sync: recording failed without a memory request";
+    return result;
 }
 
 static bool resolve_compute_texel(const NvnReplayConfig *config, uint64_t device, uint64_t pool,

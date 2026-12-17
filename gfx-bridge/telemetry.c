@@ -435,6 +435,8 @@ static void report(void)
 {
     static unsigned char log[LOG_CHUNK];
     static char json[LOG_CHUNK * 6 + 2048];
+    static bool stop_tail_sent;
+    bool sending_tail = false;
     size_t log_size = 0;
     off_t from = log_sent;
     if (from < LOG_SESSION_CAP) {
@@ -445,6 +447,22 @@ static void report(void)
             if (got > 0)
                 log_size = (size_t)got;
         }
+    } else if (stop_reason && !stop_tail_sent) {
+        /* 1.4.1: a stop after the upload cap sends the end of the log once, where the stop line and the
+         * calls before it are; stops after long play otherwise reported only their reason. */
+        const int fd = open(log_path, O_RDONLY);
+        if (fd >= 0) {
+            const off_t end = lseek(fd, 0, SEEK_END);
+            if (end > from) {
+                if (end - from > (off_t)sizeof log)
+                    from = end - (off_t)sizeof log;
+                const ssize_t got = pread(fd, log, sizeof log, from);
+                if (got > 0)
+                    log_size = (size_t)got;
+            }
+            close(fd);
+        }
+        sending_tail = true;
     }
     char state[32], detail[160];
     describe(state, sizeof state, detail, sizeof detail);
@@ -452,6 +470,8 @@ static void report(void)
     char answer[1024];
     if (size && http_post("/api/v1/ingest", "application/json", json, size, 8000, answer, sizeof answer)) {
         log_sent = from + (off_t)log_size;
+        if (sending_tail)
+            stop_tail_sent = true;
         const char *interval = strstr(answer, "\"interval\":");
         const char *shots = strstr(answer, "\"shot_interval\":");
         if (interval) {
