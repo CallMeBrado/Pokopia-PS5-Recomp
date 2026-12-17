@@ -477,6 +477,7 @@ class Builder:
             runtime_inputs = {
                 "boot/r41-cold-check/loader_native.c": ("loader_native",),
                 "gfx-bridge/debug_overlay_pixels.h": ("loader_native", "live_present"),
+                "gfx-bridge/live_draw_generic.inc": ("live_draw",),
                 "gfx-bridge/orbis_memory.c": ("orbis_memory",),
                 "gfx-bridge/orbis_memory.h": ("loader_native", "orbis_memory"),
                 "horizon/thread.c": ("thread",),

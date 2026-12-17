@@ -6057,9 +6057,11 @@ static bool dispatch_graphics_inner(Ctx *context, uint64_t address)
         {
             extern uint64_t pokopia_guest_import_base, pokopia_guest_import_size;
             extern FILE *pokopia_generic_log;
+            extern bool pokopia_generic_large_batches;
             pokopia_guest_import_base = POKOPIA_BOOT_HEAP_BASE;
             pokopia_guest_import_size = pokopia_boot_heap_size();
             pokopia_generic_log = probe_log;
+            pokopia_generic_large_batches = game_is_300();
         }
 #endif
         bool ready = gfx_driver && pokopia_vk_open(&graphics, probe_log);

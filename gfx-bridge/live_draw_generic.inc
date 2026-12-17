@@ -358,7 +358,15 @@ static bool generic_functions_load(PokopiaVkAdapter *adapter)
  * sets to one pool sized for a whole batch. The batch is flushed when full,
  * before any other GPU submission or resource release (vk_flush.h), at the end
  * of every guest queue submit, and before present. */
-enum { GENERIC_BATCH = 512, GENERIC_ARENA_BYTES = 64u << 20, GENERIC_SLOTS = 2 }; /* R89: 6 slots measured slower per draw */
+enum { GENERIC_BATCH_MAX = 896, GENERIC_ARENA_BYTES = 64u << 20, GENERIC_SLOTS = 2 }; /* R89: 6 slots measured slower per draw */
+/* Larger batches reduce queue submissions in the 3.0 village.
+ * The loader selects the limit before Vulkan initialization. */
+bool pokopia_generic_large_batches;
+static uint32_t generic_batch_limit(void)
+{
+    return pokopia_generic_large_batches ? GENERIC_BATCH_MAX : 512u;
+}
+
 /* R77: two batch slots. A full batch is submitted with a fence and the next one
  * is recorded in the other slot while the GPU runs it (every flush waited for
  * the GPU: ~0.6 s per 5 s). A slot's arena half, descriptor pool, per-draw
@@ -367,7 +375,7 @@ typedef struct {
     VkCommandBuffer command; /* in flight while pending, else reset and ready */
     VkFence fence;
     VkDescriptorPool pool;
-    GenericWork works[GENERIC_BATCH];
+    GenericWork works[GENERIC_BATCH_MAX];
     uint32_t retire_count;
     uint64_t id;
     bool pending;
@@ -1443,13 +1451,14 @@ static VkResult generic_descriptors(VkDevice device, const DrawFunctions *fn, co
         }
     }
     if (!generic_pool) {
+        const uint32_t limit = generic_batch_limit();
         const VkDescriptorPoolSize shared_sizes[] = {
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (POKOPIA_GENERIC_UNIFORMS + 1) * GENERIC_BATCH},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, POKOPIA_GENERIC_TEXTURES * GENERIC_BATCH},
-            {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, POKOPIA_GENERIC_TEXTURES * GENERIC_BATCH},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, (POKOPIA_GENERIC_UNIFORMS + 1) * limit},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, POKOPIA_GENERIC_TEXTURES * limit},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, POKOPIA_GENERIC_TEXTURES * limit},
         };
         const VkDescriptorPoolCreateInfo shared_info = {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 2 * GENERIC_BATCH, .poolSizeCount = 3,
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 2 * limit, .poolSizeCount = 3,
             .pPoolSizes = shared_sizes,
         };
         if (fn->CreateDescriptorPool(device, &shared_info, NULL, &generic_pool) != VK_SUCCESS)
@@ -1999,7 +2008,7 @@ VkResult pokopia_live_draw_generic(PokopiaVkAdapter *adapter, const PokopiaGener
         return VK_ERROR_FEATURE_NOT_PRESENT;
     const DrawFunctions fn = generic_functions;
 
-    if (generic_batch.count >= GENERIC_BATCH)
+    if (generic_batch.count >= generic_batch_limit())
         generic_batch_flush();
 
     /* R66: a draw that samples its own colour or depth target samples a copy
@@ -2106,7 +2115,7 @@ VkResult pokopia_live_draw_generic(PokopiaVkAdapter *adapter, const PokopiaGener
      * until the batch retires. */
     if (!generic_batch.command)
         (void)generic_batch_open(adapter, &fn); /* a failed draw may hold pool sets */
-    if (generic_batch.command && generic_batch.count < GENERIC_BATCH) {
+    if (generic_batch.command && generic_batch.count < GENERIC_BATCH_MAX) {
         ++generic_batch.count;
         /* Shared buffers and pools and cached objects are kept alive by the
          * slot or their cache. Only per-draw allocations need a retirement
