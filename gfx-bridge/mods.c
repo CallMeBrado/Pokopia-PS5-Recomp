@@ -955,7 +955,7 @@ bool pokopia_mods_list_allow(unsigned i)
 
 bool pokopia_mods_restart_pending(void)
 {
-    if (code_allowed)
+    if (code_allowed || pokopia_hub_downloaded())
         return true;
     for (unsigned i = 0; i < pokopia_mods_list_count(); ++i) {
         const MtModInfo *m = mt_loader_info(loader, (int)i);
@@ -1480,3 +1480,503 @@ int pokopia_mods_import(char *message, size_t room)
              problem[0] ? " " : "", problem);
     return imported;
 }
+
+/* --- the mod hub (Port settings > Game > Mods > Get mods): the Modtopia hub's list (hub/resolved.json, made hourly
+ * from each listed repository's latest release), the mods for this game version that the PS5 can run (a linux-x64
+ * build), downloaded on a thread of their own, checked against the list's size and SHA-256, and put in the mods
+ * folder (an older copy of the same mod is removed). They load at the next start. --- */
+#ifdef __PROSPERO__
+unsigned pokopia_hub_seq;
+#define HUB_INDEX "https://raw.githubusercontent.com/Dittobyte/modtopia/main/hub/resolved.json"
+enum { HUB_MAX = 160 };
+void mt_sha256_hex(const void *data, size_t n, char out[65]); /* the core's (mt_util.c) */
+
+typedef struct {
+    char id[64], name[80], version[32], description[400], authors[96], warnings[160];
+    char url[400], file[128], sha[65];
+    double size;
+    bool game_ok, platform_ok;
+    char status[24];
+    int download; /* 0, 1 downloading, 2 done, 3 failed */
+    char error[120];
+} HubMod;
+
+static pthread_mutex_t hub_lock = PTHREAD_MUTEX_INITIALIZER;
+static HubMod *hub_mods;
+static unsigned hub_count;
+static int hub_state; /* 0 not asked, 1 loading, 2 ready, 3 failed */
+static char hub_error[160];
+static bool hub_downloaded; /* a mod came from the hub in this run: it loads after a restart */
+
+/* --- just enough JSON for the list --- */
+typedef struct {
+    const char *p, *end;
+} Json;
+
+static void json_space(Json *j)
+{
+    while (j->p < j->end && (*j->p == ' ' || *j->p == '\n' || *j->p == '\r' || *j->p == '\t'))
+        ++j->p;
+}
+
+/* a letter the menus' font has for a code point (accents dropped), 0 for none */
+static char ascii_for(unsigned c)
+{
+    if (c < 128)
+        return (char)c;
+    static const char *const latin = /* U+00C0 .. U+00FF */
+        "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    if (c >= 0xc0 && c <= 0xff)
+        return latin[c - 0xc0];
+    if (c == 0x2019 || c == 0x2018)
+        return '\'';
+    if (c == 0x201c || c == 0x201d)
+        return '"';
+    if (c == 0x2013 || c == 0x2014)
+        return '-';
+    return 0;
+}
+
+static bool json_string(Json *j, char *out, size_t room)
+{
+    json_space(j);
+    if (j->p >= j->end || *j->p != '"')
+        return false;
+    ++j->p;
+    size_t n = 0;
+    while (j->p < j->end && *j->p != '"') {
+        unsigned c = (unsigned char)*j->p++;
+        if (c == '\\' && j->p < j->end) {
+            const char e = *j->p++;
+            c = e == 'n' ? ' ' : e == 't' ? ' ' : e == 'r' ? ' ' : e == 'b' || e == 'f' ? ' ' : (unsigned char)e;
+            if (e == 'u' && j->end - j->p >= 4) {
+                char hex[5] = {j->p[0], j->p[1], j->p[2], j->p[3], 0};
+                c = (unsigned)strtoul(hex, NULL, 16);
+                j->p += 4;
+            }
+        } else if (c >= 0xc0) { /* UTF-8 */
+            const int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
+            c &= more == 3 ? 0x07 : more == 2 ? 0x0f : 0x1f;
+            for (int k = 0; k < more && j->p < j->end; ++k)
+                c = c << 6 | ((unsigned char)*j->p++ & 0x3f);
+        }
+        const char a = ascii_for(c);
+        if (a && out && n + 1 < room)
+            out[n++] = a;
+    }
+    if (j->p >= j->end)
+        return false;
+    ++j->p;
+    if (out && room)
+        out[n] = '\0';
+    return true;
+}
+
+static bool json_skip(Json *j)
+{
+    json_space(j);
+    if (j->p >= j->end)
+        return false;
+    if (*j->p == '"')
+        return json_string(j, NULL, 0);
+    if (*j->p == '{' || *j->p == '[') {
+        const char close = *j->p == '{' ? '}' : ']';
+        ++j->p;
+        json_space(j);
+        if (j->p < j->end && *j->p == close) {
+            ++j->p;
+            return true;
+        }
+        for (;;) {
+            if (close == '}') {
+                if (!json_string(j, NULL, 0))
+                    return false;
+                json_space(j);
+                if (j->p >= j->end || *j->p++ != ':')
+                    return false;
+            }
+            if (!json_skip(j))
+                return false;
+            json_space(j);
+            if (j->p >= j->end)
+                return false;
+            if (*j->p == ',') {
+                ++j->p;
+                continue;
+            }
+            if (*j->p++ == close)
+                return true;
+            return false;
+        }
+    }
+    while (j->p < j->end && *j->p != ',' && *j->p != '}' && *j->p != ']') /* number, true, false, null */
+        ++j->p;
+    return true;
+}
+
+/* an array of strings, joined with ", " */
+static bool json_strings(Json *j, char *out, size_t room)
+{
+    json_space(j);
+    if (out && room)
+        out[0] = '\0';
+    if (j->p >= j->end || *j->p != '[')
+        return json_skip(j);
+    ++j->p;
+    json_space(j);
+    if (j->p < j->end && *j->p == ']') {
+        ++j->p;
+        return true;
+    }
+    for (;;) {
+        char item[96];
+        if (!json_string(j, item, sizeof item))
+            return false;
+        const size_t at = strlen(out);
+        snprintf(out + at, room - at, "%s%s", at ? ", " : "", item);
+        json_space(j);
+        if (j->p >= j->end)
+            return false;
+        if (*j->p == ',') {
+            ++j->p;
+            continue;
+        }
+        return *j->p++ == ']';
+    }
+}
+
+static bool has_word(const char *list, const char *word)
+{
+    const size_t n = strlen(word);
+    for (const char *p = list; (p = strstr(p, word)); p += n)
+        if ((p == list || p[-1] == ' ') && (p[n] == '\0' || p[n] == ','))
+            return true;
+    return false;
+}
+
+static bool json_object(Json *j, HubMod *m, bool download)
+{
+    json_space(j);
+    if (j->p >= j->end || *j->p++ != '{')
+        return false;
+    json_space(j);
+    if (j->p < j->end && *j->p == '}') {
+        ++j->p;
+        return true;
+    }
+    for (;;) {
+        char key[32];
+        if (!json_string(j, key, sizeof key))
+            return false;
+        json_space(j);
+        if (j->p >= j->end || *j->p++ != ':')
+            return false;
+        bool ok;
+        char list[200];
+        if (download && !strcmp(key, "url"))
+            ok = json_string(j, m->url, sizeof m->url);
+        else if (download && !strcmp(key, "file"))
+            ok = json_string(j, m->file, sizeof m->file);
+        else if (download && !strcmp(key, "sha256"))
+            ok = json_string(j, m->sha, sizeof m->sha);
+        else if (download && !strcmp(key, "size")) {
+            json_space(j);
+            m->size = strtod(j->p, NULL);
+            ok = json_skip(j);
+        } else if (download)
+            ok = json_skip(j);
+        else if (!strcmp(key, "id"))
+            ok = json_string(j, m->id, sizeof m->id);
+        else if (!strcmp(key, "name"))
+            ok = json_string(j, m->name, sizeof m->name);
+        else if (!strcmp(key, "version"))
+            ok = json_string(j, m->version, sizeof m->version);
+        else if (!strcmp(key, "description"))
+            ok = json_string(j, m->description, sizeof m->description);
+        else if (!strcmp(key, "status"))
+            ok = json_string(j, m->status, sizeof m->status);
+        else if (!strcmp(key, "authors"))
+            ok = json_strings(j, m->authors, sizeof m->authors);
+        else if (!strcmp(key, "warnings"))
+            ok = json_strings(j, m->warnings, sizeof m->warnings);
+        else if (!strcmp(key, "game")) {
+            ok = json_strings(j, list, sizeof list);
+            m->game_ok = has_word(list, "3.0.0");
+        } else if (!strcmp(key, "platforms")) {
+            ok = json_strings(j, list, sizeof list);
+            m->platform_ok = has_word(list, "linux-x64");
+        } else if (!strcmp(key, "download")) {
+            json_space(j);
+            ok = j->p < j->end && *j->p == '{' ? json_object(j, m, true) : json_skip(j);
+        } else
+            ok = json_skip(j);
+        if (!ok)
+            return false;
+        json_space(j);
+        if (j->p >= j->end)
+            return false;
+        if (*j->p == ',') {
+            ++j->p;
+            continue;
+        }
+        return *j->p++ == '}';
+    }
+}
+
+/* the mods of the list the PS5 can use: status ok, made for 3.0.0, with a linux-x64 build, and not left out */
+static unsigned hub_parse(const char *text, size_t n, HubMod *mods, unsigned room)
+{
+    Json j = {text, text + n};
+    json_space(&j);
+    if (j.p >= j.end || *j.p++ != '{')
+        return 0;
+    unsigned count = 0;
+    for (;;) {
+        char key[32];
+        if (!json_string(&j, key, sizeof key))
+            return count;
+        json_space(&j);
+        if (j.p >= j.end || *j.p++ != ':')
+            return count;
+        if (strcmp(key, "mods")) {
+            if (!json_skip(&j))
+                return count;
+        } else {
+            json_space(&j);
+            if (j.p >= j.end || *j.p++ != '[')
+                return count;
+            for (;;) {
+                json_space(&j);
+                if (j.p < j.end && *j.p == ']') {
+                    ++j.p;
+                    break;
+                }
+                HubMod m = {0};
+                if (!json_object(&j, &m, false))
+                    return count;
+                /* left out: play_as_pokemon (the maintainer's choice), discord_status (it talks to the Discord desktop
+                 * app, which a PS5 has not) */
+                if (!strcmp(m.status, "ok") && m.game_ok && m.platform_ok && *m.url && *m.file && strlen(m.sha) == 64 &&
+                    strcmp(m.id, "play_as_pokemon") && strcmp(m.id, "discord_status") && !strchr(m.file, '/') &&
+                    count < room)
+                    mods[count++] = m;
+                json_space(&j);
+                if (j.p < j.end && *j.p == ',')
+                    ++j.p;
+            }
+        }
+        json_space(&j);
+        if (j.p < j.end && *j.p == ',') {
+            ++j.p;
+            continue;
+        }
+        return count;
+    }
+}
+
+static void *hub_fetch_thread(void *arg)
+{
+    (void)arg;
+    char *body = NULL, error[160] = "";
+    size_t size = 0;
+    const int status = pokopia_https("GET", HUB_INDEX, NULL, NULL, 0, true, 4u << 20, &body, &size, error, sizeof error);
+    HubMod *mods = calloc(HUB_MAX, sizeof *mods);
+    const unsigned count = status == 200 && body && mods ? hub_parse(body, size, mods, HUB_MAX) : 0;
+    free(body);
+    pthread_mutex_lock(&hub_lock);
+    if (count) {
+        free(hub_mods);
+        hub_mods = mods;
+        hub_count = count;
+        hub_state = 2;
+    } else {
+        free(mods);
+        hub_state = 3;
+        snprintf(hub_error, sizeof hub_error, "%s",
+                 status == 200 ? "The hub's list could not be read."
+                 : status      ? "The hub did not answer (HTTP error)."
+                               : "No connection to the internet.");
+    }
+    pthread_mutex_unlock(&hub_lock);
+    __atomic_add_fetch(&pokopia_hub_seq, 1, __ATOMIC_RELEASE);
+    log_line("Hub: %u mod%s for this game (HTTP %d%s%s)", count, count == 1 ? "" : "s", status, *error ? ", " : "",
+             error);
+    return NULL;
+}
+
+static bool start_thread(void *(*fn)(void *), void *arg)
+{
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const bool ok = pthread_create(&thread, &attr, fn, arg) == 0;
+    pthread_attr_destroy(&attr);
+    return ok;
+}
+
+void pokopia_hub_open(void)
+{
+    pthread_mutex_lock(&hub_lock);
+    const bool fetch = hub_state == 0 || hub_state == 3;
+    if (fetch)
+        hub_state = 1;
+    pthread_mutex_unlock(&hub_lock);
+    if (fetch && !start_thread(hub_fetch_thread, NULL)) {
+        pthread_mutex_lock(&hub_lock);
+        hub_state = 3;
+        snprintf(hub_error, sizeof hub_error, "The list could not be fetched.");
+        pthread_mutex_unlock(&hub_lock);
+    }
+}
+
+int pokopia_hub_state(char *message, size_t room)
+{
+    pthread_mutex_lock(&hub_lock);
+    const int state = hub_state;
+    snprintf(message, room, "%s", hub_error);
+    pthread_mutex_unlock(&hub_lock);
+    return state;
+}
+
+unsigned pokopia_hub_count(void)
+{
+    pthread_mutex_lock(&hub_lock);
+    const unsigned n = hub_state == 2 ? hub_count : 0;
+    pthread_mutex_unlock(&hub_lock);
+    return n;
+}
+
+/* the version of a mod of that id found at this start, or NULL */
+static const char *installed_version(const char *id)
+{
+    const int at = loader ? mt_loader_find(loader, id) : -1;
+    const MtModInfo *m = at >= 0 ? mt_loader_info(loader, at) : NULL;
+    return m ? m->version : NULL;
+}
+
+bool pokopia_hub_row(unsigned i, PokopiaHubRow *row)
+{
+    pthread_mutex_lock(&hub_lock);
+    const bool ok = hub_state == 2 && i < hub_count;
+    if (ok) {
+        const HubMod *m = &hub_mods[i];
+        memset(row, 0, sizeof *row);
+        snprintf(row->name, sizeof row->name, "%s", *m->name ? m->name : m->id);
+        snprintf(row->version, sizeof row->version, "%s", m->version);
+        char warn[200] = "";
+        if (strstr(m->warnings, "native_code"))
+            snprintf(warn + strlen(warn), sizeof warn - strlen(warn), " Runs code in the game.");
+        if (strstr(m->warnings, "network"))
+            snprintf(warn + strlen(warn), sizeof warn - strlen(warn), " Uses the internet.");
+        if (strstr(m->warnings, "patches_game_files"))
+            snprintf(warn + strlen(warn), sizeof warn - strlen(warn), " Changes game files.");
+        if (strstr(m->warnings, "no_source"))
+            snprintf(warn + strlen(warn), sizeof warn - strlen(warn), " No source code published.");
+        snprintf(row->detail, sizeof row->detail, "%s  By %s, %.1f MB.%s%s%s", m->description,
+                 *m->authors ? m->authors : "unknown", m->size / 1048576.0, warn, m->download == 3 ? "  " : "",
+                 m->download == 3 ? m->error : "");
+        const char *have = installed_version(m->id);
+        const char *status = m->download == 1   ? "Downloading..."
+                             : m->download == 2 ? "Next start"
+                             : m->download == 3 ? "Failed: retry"
+                             : !have            ? "Get"
+                             : strcmp(have, m->version) ? "Update"
+                                                        : "Installed";
+        snprintf(row->status, sizeof row->status, "%s", status);
+    }
+    pthread_mutex_unlock(&hub_lock);
+    return ok;
+}
+
+static void *hub_get_thread(void *arg)
+{
+    const unsigned i = (unsigned)(uintptr_t)arg;
+    pthread_mutex_lock(&hub_lock);
+    const HubMod m = hub_mods[i];
+    pthread_mutex_unlock(&hub_lock);
+    char *body = NULL, error[160] = "", why[120] = "";
+    size_t size = 0;
+    const size_t limit = (size_t)m.size + 4096 < (64u << 20) ? (size_t)m.size + 4096 : (64u << 20);
+    const int status = pokopia_https("GET", m.url, NULL, NULL, 0, true, limit, &body, &size, error, sizeof error);
+    char digest[65] = "";
+    if (status == 200 && body)
+        mt_sha256_hex(body, size, digest);
+    char part[300], path[300];
+    snprintf(part, sizeof part, POKOPIA_MODS_DIR "/%s.part", m.file);
+    snprintf(path, sizeof path, POKOPIA_MODS_DIR "/%s", m.file);
+    if (status != 200 || !body)
+        snprintf(why, sizeof why, "%s", status ? "The download failed (HTTP error)." : "No connection to the internet.");
+    else if ((double)size != m.size || strcmp(digest, m.sha))
+        snprintf(why, sizeof why, "The file is not the one the hub lists (size or checksum).");
+    else {
+        mkdir(POKOPIA_MODS_DIR, 0777);
+        FILE *f = fopen(part, "wb");
+        const bool written = f && fwrite(body, 1, size, f) == size;
+        if (f && fclose(f) != 0)
+            snprintf(why, sizeof why, "The file could not be saved.");
+        if (!written && !*why)
+            snprintf(why, sizeof why, "The file could not be saved.");
+        const char *bad = *why ? NULL : check_package(part);
+        if (bad)
+            snprintf(why, sizeof why, "The package %s.", bad);
+        if (!*why) {
+            /* an older copy of the same mod goes (its file in the mods folder) */
+            const int at = loader ? mt_loader_find(loader, m.id) : -1;
+            const MtModInfo *old = at >= 0 ? mt_loader_info(loader, at) : NULL;
+            if (old && old->source && *old->source) {
+                char old_path[300];
+                snprintf(old_path, sizeof old_path, old->source[0] == '/' ? "%s" : POKOPIA_MODS_DIR "/%s", old->source);
+                if (strcmp(old_path, path) && has_suffix(old_path, ".pkmod"))
+                    remove(old_path);
+            }
+            remove(path);
+            if (rename(part, path) != 0)
+                snprintf(why, sizeof why, "The file could not be saved.");
+        }
+        if (*why)
+            remove(part);
+    }
+    free(body);
+    pthread_mutex_lock(&hub_lock);
+    hub_mods[i].download = *why ? 3 : 2;
+    snprintf(hub_mods[i].error, sizeof hub_mods[i].error, "%s", why);
+    if (!*why)
+        hub_downloaded = true;
+    pthread_mutex_unlock(&hub_lock);
+    __atomic_add_fetch(&pokopia_hub_seq, 1, __ATOMIC_RELEASE);
+    log_line("Hub: %s %s: %s%s%s%s", m.id, m.version, *why ? "not installed: " : "installed", why, *error ? " " : "",
+             error);
+    return NULL;
+}
+
+void pokopia_hub_get(unsigned i)
+{
+    pthread_mutex_lock(&hub_lock);
+    const bool start = hub_state == 2 && i < hub_count && hub_mods[i].download != 1 && hub_mods[i].download != 2;
+    if (start)
+        hub_mods[i].download = 1;
+    pthread_mutex_unlock(&hub_lock);
+    if (start && !start_thread(hub_get_thread, (void *)(uintptr_t)i)) {
+        pthread_mutex_lock(&hub_lock);
+        hub_mods[i].download = 3;
+        snprintf(hub_mods[i].error, sizeof hub_mods[i].error, "The download could not start.");
+        pthread_mutex_unlock(&hub_lock);
+    }
+}
+
+bool pokopia_hub_downloaded(void) { return hub_downloaded; }
+#else
+unsigned pokopia_hub_seq;
+void pokopia_hub_open(void) {}
+int pokopia_hub_state(char *message, size_t room)
+{
+    snprintf(message, room, "The mod hub is on the PS5 only.");
+    return 3;
+}
+unsigned pokopia_hub_count(void) { return 0; }
+bool pokopia_hub_row(unsigned i, PokopiaHubRow *row) { (void)i, (void)row; return false; }
+void pokopia_hub_get(unsigned i) { (void)i; }
+bool pokopia_hub_downloaded(void) { return false; }
+#endif

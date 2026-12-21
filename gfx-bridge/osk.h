@@ -79,6 +79,8 @@ typedef struct {
     bool ask_allow;    /* the pop-up asks to allow mod ask_mod's code: confirm allows it */
     bool ask_relaunch; /* the pop-up asks to restart the game (mods' changes): confirm restarts */
     unsigned ask_mod;
+    bool hub; /* the Mods page's hub list (Get mods): B goes back to the Mods page */
+    unsigned hub_row, hub_scroll;
 } PokopiaMenu;
 
 /* RESTART_SETUP: the player chose Game files > restart: save the settings, then restart into the setup screen. */

@@ -81,4 +81,18 @@ const char *pokopia_mods_setting_description(unsigned mod, unsigned i);
 /* Restarts the game (the title starts again); false when it could not. */
 bool pokopia_mods_relaunch(void);
 
+/* --- the mod hub (the Modtopia hub's list, the mods this port can run for this game version) --- */
+typedef struct {
+    char name[80], version[32];
+    char status[24];  /* Get, Update, Installed, Downloading..., Next start, Failed: retry */
+    char detail[600]; /* description, authors, size, what it can do, why the download failed */
+} PokopiaHubRow;
+void pokopia_hub_open(void);                         /* fetches the list (again, after a failure) */
+int pokopia_hub_state(char *message, size_t room);    /* 0 not asked, 1 loading, 2 ready, 3 failed (message: why) */
+unsigned pokopia_hub_count(void);
+bool pokopia_hub_row(unsigned i, PokopiaHubRow *row);
+void pokopia_hub_get(unsigned i);                     /* downloads and installs it, on a thread */
+bool pokopia_hub_downloaded(void);                    /* a mod was installed from the hub in this run */
+extern unsigned pokopia_hub_seq;                      /* counts the list's and downloads' changes (the menu redraws) */
+
 #endif

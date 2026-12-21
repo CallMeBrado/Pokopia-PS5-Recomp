@@ -751,12 +751,13 @@ static void disc(const Canvas *c, int cx, int cy, int r, Color color)
 }
 
 /* --- 1.5.0: the Mods page. Its rows: Import, Restart (while a change waits for it), then the mods the loader found. */
-enum { MODS_ROW_IMPORT = -1, MODS_ROW_RESTART = -2 };
+enum { MODS_ROW_IMPORT = -1, MODS_ROW_RESTART = -2, MODS_ROW_HUB = -3 };
 enum { MODS_VISIBLE = 12, SETTINGS_VISIBLE = 12 };
 
 static unsigned mods_rows(int *kinds, unsigned room)
 {
     unsigned n = 0;
+    kinds[n++] = MODS_ROW_HUB;
     kinds[n++] = MODS_ROW_IMPORT;
     if (pokopia_mods_restart_pending())
         kinds[n++] = MODS_ROW_RESTART;
@@ -788,9 +789,63 @@ static void ask(PokopiaMenu *menu, const char *title, const char *text)
     snprintf(menu->notice_text, sizeof menu->notice_text, "%s", text);
 }
 
+static PokopiaMenuState hub_page_input(PokopiaMenu *menu, uint64_t buttons, uint64_t pressed, int ly, uint64_t now_ms,
+                                       bool *changed)
+{
+    if (pressed & (POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
+        return POKOPIA_MENU_CLOSED;
+    if (pressed & POKOPIA_OSK_B) {
+        menu->hub = false;
+        menu->next_repeat_ms = now_ms + 380;
+        *changed = true;
+        return POKOPIA_MENU_OPEN;
+    }
+    char message[160];
+    const int state = pokopia_hub_state(message, sizeof message);
+    if (state == 3 && (pressed & POKOPIA_OSK_A)) { /* try again */
+        pokopia_hub_open();
+        *changed = true;
+        return POKOPIA_MENU_OPEN;
+    }
+    const unsigned count = pokopia_hub_count();
+    int dy = 0;
+    if ((buttons & POKOPIA_OSK_UP) || ly > 16000)
+        dy = -1;
+    else if ((buttons & POKOPIA_OSK_DOWN) || ly < -16000)
+        dy = 1;
+    if (dy && count) {
+        const bool fresh = dy != menu->held_dy;
+        if (fresh || now_ms >= menu->next_repeat_ms) {
+            menu->hub_row = (menu->hub_row + count + (unsigned)dy) % count;
+            menu->next_repeat_ms = now_ms + (fresh ? 380 : 120);
+            *changed = true;
+        }
+    }
+    menu->held_dx = 0;
+    menu->held_dy = dy;
+    if (menu->hub_row >= count)
+        menu->hub_row = count ? count - 1 : 0;
+    follow(menu->hub_row, &menu->hub_scroll, MODS_VISIBLE);
+    PokopiaHubRow row;
+    if (!count || !pokopia_hub_row(menu->hub_row, &row))
+        return POKOPIA_MENU_OPEN;
+    if (pressed & POKOPIA_OSK_Y) { /* Square: about it */
+        char title[120];
+        snprintf(title, sizeof title, "%s %s", row.name, row.version);
+        ask(menu, title, row.detail);
+        *changed = true;
+    } else if ((pressed & POKOPIA_OSK_A) && strcmp(row.status, "Installed") && strcmp(row.status, "Next start")) {
+        pokopia_hub_get(menu->hub_row);
+        *changed = true;
+    }
+    return POKOPIA_MENU_OPEN;
+}
+
 static PokopiaMenuState mods_page_input(PokopiaMenu *menu, uint64_t buttons, uint64_t pressed, int lx, int ly,
                                         uint64_t now_ms, bool *changed)
 {
+    if (menu->hub)
+        return hub_page_input(menu, buttons, pressed, ly, now_ms, changed);
     if (pressed & (POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
         return POKOPIA_MENU_CLOSED;
     const bool in_settings = menu->mods_settings > 0;
@@ -842,6 +897,14 @@ static PokopiaMenuState mods_page_input(PokopiaMenu *menu, uint64_t buttons, uin
         return POKOPIA_MENU_OPEN;
     }
     const int kind = kinds[*row];
+    if (kind == MODS_ROW_HUB) {
+        if (pressed & POKOPIA_OSK_A) {
+            menu->hub = true;
+            menu->hub_row = menu->hub_scroll = 0;
+            pokopia_hub_open();
+        }
+        return POKOPIA_MENU_OPEN;
+    }
     if (kind == MODS_ROW_IMPORT) {
         if (pressed & POKOPIA_OSK_A) {
             char message[300];
@@ -1203,6 +1266,90 @@ static int draw_wrapped(const Canvas *c, int x, int y, int room, int line_h, con
     return i;
 }
 
+/* 1.5.0: Mods > Get mods: the hub's list for this game, each with Get / Update / Installed; the selected one's
+ * description, authors, size and what it can do below. */
+static void hub_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, int border, int head)
+{
+    const Color ink = {52, 54, 64}, muted = {110, 114, 126}, row_bg = {247, 248, 250}, select = {0, 168, 255},
+                value_bg = {228, 231, 238}, green = {38, 140, 80}, orange = {200, 110, 20}, red = {190, 50, 40},
+                box = {236, 238, 243}, accent = {48, 112, 232};
+    const int width = (int)c->width, height = (int)c->height;
+    const int x = (int)(60 * s), w = width - 2 * x, row_h = (int)(96 * s), gap = (int)(12 * s), radius = (int)(16 * s);
+    char message[160];
+    const int state = pokopia_hub_state(message, sizeof message);
+    const unsigned count = pokopia_hub_count(), first = menu->hub_scroll;
+    const int top = border + head + (int)(40 * s);
+    char detail[600] = "";
+    if (state != 2) {
+        const char *title = state == 3 ? "Couldn't get the mod list" : "Getting the mod list...";
+        draw_text(c, width / 2 - text_width(title, 0.8f * s) / 2, top + (int)(400 * s), title, 0.8f * s, ink);
+        if (state == 3) {
+            char line[220];
+            snprintf(line, sizeof line, "%s Press the confirm button to try again.", message);
+            draw_text(c, width / 2 - text_width(line, 0.52f * s) / 2, top + (int)(480 * s), line, 0.52f * s, muted);
+        }
+    }
+    int y = top;
+    for (unsigned i = first; state == 2 && i < count && i < first + MODS_VISIBLE; ++i, y += row_h + gap) {
+        PokopiaHubRow row;
+        if (!pokopia_hub_row(i, &row))
+            continue;
+        const bool selected = i == menu->hub_row;
+        if (selected) {
+            round_rect(c, x - (int)(8 * s), y - (int)(8 * s), w + (int)(16 * s), row_h + (int)(16 * s),
+                       radius + (int)(8 * s), select);
+            snprintf(detail, sizeof detail, "%s", row.detail);
+        }
+        round_rect(c, x, y, w, row_h, radius, row_bg);
+        const int vw = (int)(420 * s), vx = x + w - vw - (int)(24 * s), vy = y + (int)(14 * s), vh = row_h - (int)(28 * s);
+        const int text_y = y + row_h / 2 + (int)(20 * s);
+        char label[96];
+        snprintf(label, sizeof label, "%s", row.name);
+        while (strlen(label) > 3 && x + (int)(36 * s) + text_width(label, 0.66f * s) > vx - (int)(140 * s))
+            memcpy(label + strlen(label) - 4, "...", 4);
+        draw_text(c, x + (int)(36 * s), text_y, label, 0.66f * s, ink);
+        draw_text(c, x + (int)(36 * s) + text_width(label, 0.66f * s) + (int)(20 * s), text_y, row.version, 0.48f * s,
+                  muted);
+        const bool get = !strcmp(row.status, "Get") || !strcmp(row.status, "Update");
+        const Color value_ink = get                                 ? (Color){255, 255, 255}
+                                : !strcmp(row.status, "Installed")  ? green
+                                : !strcmp(row.status, "Next start") ? orange
+                                : !strncmp(row.status, "Failed", 6) ? red
+                                                                    : ink;
+        round_rect(c, vx, vy, vw, vh, (int)(12 * s), get ? accent : value_bg);
+        draw_text(c, vx + (vw - text_width(row.status, 0.6f * s)) / 2, vy + vh / 2 + (int)(19 * s), row.status,
+                  0.6f * s, value_ink);
+    }
+    if (first > 0)
+        draw_text(c, x + w - text_width("More above", 0.45f * s), border + head + (int)(28 * s), "More above", 0.45f * s,
+                  muted);
+    const int list_end = top + MODS_VISIBLE * (row_h + gap);
+    if (first + MODS_VISIBLE < count)
+        draw_text(c, x + w - text_width("More below", 0.45f * s), list_end + (int)(6 * s), "More below", 0.45f * s,
+                  muted);
+    const int legend_y = height - border - (int)(60 * s), by = list_end + (int)(50 * s);
+    const int bh = legend_y - (int)(70 * s) - by;
+    if (*detail && bh > (int)(80 * s)) {
+        round_rect(c, x, by, w, bh, radius, box);
+        draw_wrapped(c, x + (int)(36 * s), by + (int)(62 * s), w - (int)(72 * s), (int)(54 * s), detail, 0.52f * s, ink,
+                     (bh - (int)(40 * s)) / (int)(54 * s));
+    }
+    const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS;
+    const int icon_r = (int)(26 * s);
+    int lx = x;
+    button_icon(c, lx + icon_r, legend_y, icon_r, cross ? 'x' : 'o');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), "Get", 0.55f * s, ink);
+    lx += text_width("Get", 0.55f * s) + (int)(50 * s);
+    button_icon(c, lx + icon_r, legend_y, icon_r, cross ? 'o' : 'x');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), "Back", 0.55f * s, ink);
+    lx += text_width("Back", 0.55f * s) + (int)(50 * s);
+    button_icon(c, lx + icon_r, legend_y, icon_r, 's');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), "About", 0.55f * s, ink);
+}
+
 /* 1.5.0: Port settings > Game > Mods: the list (Import, Restart, the mods) or one mod's settings; the selected row's
  * description below; drawn below the header band, panel already filled. */
 static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, int border, int head)
@@ -1245,6 +1392,12 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
                          restart ? "  (Applies after restarting the game.)" : "");
                 detail = detail_buffer;
             }
+        } else if (kinds[i] == MODS_ROW_HUB) {
+            snprintf(label, sizeof label, "Get mods from the Modtopia hub");
+            snprintf(value, sizeof value, "Browse");
+            if (selected)
+                detail = "The community's mods for game 3.0.0 that run on the PS5, downloaded over the internet. Nobody "
+                         "reviews them: only get mods you trust.";
         } else if (kinds[i] == MODS_ROW_IMPORT) {
             snprintf(label, sizeof label, "Import mods from USB");
             snprintf(value, sizeof value, "Import");
@@ -1300,11 +1453,11 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
     if (first + visible < count)
         draw_text(c, x + w - text_width("More below", 0.45f * s), list_end + (int)(6 * s), "More below", 0.45f * s,
                   muted);
-    if (!in_settings && count == 1)
+    if (!in_settings && count == 2)
         draw_wrapped(c, x + (int)(20 * s), border + head + (int)(40 * s) + row_h + gap + (int)(60 * s), w - (int)(40 * s),
                      (int)(56 * s),
-                     "No mods yet. Get .pkmod files for game 3.0.0 (the Modtopia mod hub has them), put them on a USB "
-                     "drive and choose Import, or copy them to /data/pokopia/mods with FTP.",
+                     "No mods yet. Browse the Modtopia hub above, or put .pkmod files for game 3.0.0 on a USB drive and "
+                     "choose Import, or copy them to /data/pokopia/mods with FTP.",
                      0.56f * s, ink, 4);
 
     /* the selected row's description */
@@ -1356,6 +1509,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     char page_title[96] = "Port settings";
     if (menu->updates) {
         snprintf(page_title, sizeof page_title, "Updates");
+    } else if (menu->mods && menu->hub) {
+        snprintf(page_title, sizeof page_title, "Modtopia hub");
     } else if (menu->mods && menu->mods_settings) {
         PokopiaModRow info;
         snprintf(page_title, sizeof page_title, "%s",
@@ -1383,7 +1538,10 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         return;
     }
     if (menu->mods) {
-        mods_page_draw(menu, &c, s, border, head);
+        if (menu->hub)
+            hub_page_draw(menu, &c, s, border, head);
+        else
+            mods_page_draw(menu, &c, s, border, head);
         if (!menu->notice)
             return;
     }

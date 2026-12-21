@@ -5108,6 +5108,13 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
             update_seen = update_seq;
             atomic_store_explicit(&menu_dirty, true, memory_order_release);
         }
+        /* 1.5.0: the mod hub's list or a download changed */
+        static unsigned hub_seen;
+        const unsigned hub_seq = __atomic_load_n(&pokopia_hub_seq, __ATOMIC_ACQUIRE);
+        if (hub_seq != hub_seen) {
+            hub_seen = hub_seq;
+            atomic_store_explicit(&menu_dirty, true, memory_order_release);
+        }
     }
     if (atomic_exchange_explicit(&menu_dirty, false, memory_order_acq_rel) && live_output.present) {
         pthread_mutex_lock(&pad_mutex);
