@@ -67,6 +67,7 @@
 #include "../../gfx-bridge/splash.h"
 #include "../../gfx-bridge/dlc.h"
 #include "../../gfx-bridge/mods.h"
+#include "../../gfx-bridge/romfs.h"
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
@@ -4264,6 +4265,25 @@ static bool hidden_ui_draw(const PokopiaGenericDraw *draw)
     return false;
 }
 
+#if !defined(_WIN32)
+/* R96: a self-contained package (the Windows builder's folder, exFAT or .ffpkg export) carries the game data at
+ * /app0/romfs; a title copied without it reads the shared copy in /data/pokopia/romfs. (1.5.0: shared with the mods'
+ * patches, which read the game's files before the game opens them.) */
+static const char *game_romfs_root(void)
+{
+    static char package_romfs[512];
+    snprintf(package_romfs, sizeof package_romfs, "%s/romfs", pokopia_game_dir);
+    char package_index[600];
+    snprintf(package_index, sizeof package_index, "%s/LI_C0_R.IDX", package_romfs);
+    const char *root = access(package_index, R_OK) == 0 ? package_romfs : "/data/pokopia/romfs";
+#ifdef POKOPIA_GAME_MODULE
+    if (pokopia_game_romfs_dir) /* the player's own romfs, next to the shipped module */
+        root = pokopia_game_romfs_dir;
+#endif
+    return root;
+}
+#endif
+
 static bool execute_nvn_draw_generic(void *opaque, const PokopiaGenericDraw *draw)
 {
     if (hidden_ui_draw(draw))
@@ -6956,15 +6976,7 @@ static bool init_fsp(ServiceSession *slot)
     /* R96: a self-contained package (the Windows builder's folder, exFAT or
      * .ffpkg export) carries the game data at /app0/romfs; a title copied
      * without it reads the shared copy in /data/pokopia/romfs. */
-    static char package_romfs[512];
-    snprintf(package_romfs, sizeof package_romfs, "%s/romfs", pokopia_game_dir);
-    char package_index[600];
-    snprintf(package_index, sizeof package_index, "%s/LI_C0_R.IDX", package_romfs);
-    const char *root = access(package_index, R_OK) == 0 ? package_romfs : "/data/pokopia/romfs";
-#ifdef POKOPIA_GAME_MODULE
-    if (pokopia_game_romfs_dir) /* the player's own romfs, next to the shipped module */
-        root = pokopia_game_romfs_dir;
-#endif
+    const char *root = game_romfs_root();
 #endif
     hzn_fsp_init(&shared->service.fsp, root, write_guest, clone_fsp, shared);
     hzn_fsp_set_read_log(&shared->service.fsp, probe_log);
@@ -8763,6 +8775,7 @@ int pokopia_guest_probe(FILE *log)
     /* 1.5.0: Modtopia mods (gfx-bridge/mods.c), once the game's modules are in memory and before any of its code runs:
      * game 3.0.0's main is built with their hook points */
     if (game_is_300()) {
+        hzn_romfs_root = game_romfs_root(); /* the mods' patches read the game's files */
         /* main's build id (the mappings' and mods' check): its 20 bytes, hex */
         pokopia_mods_start("3.0.0", "24b7f2793553d9d274609fdd0db4b90f032c50db");
         fprintf(probe_log, "Mods: %u running of %u installed (mods-log.txt)\n", pokopia_mods_running(),

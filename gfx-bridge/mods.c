@@ -6,6 +6,7 @@
 
 #include "https.h"
 #include "mods_draw.h"
+#include "romfs.h"
 #include "telemetry.h" /* pokopia_notice_text */
 #ifdef __PROSPERO__
 #include "save_profile.h" /* pokopia_save_root */
@@ -39,6 +40,7 @@ volatile bool pokopia_mods_active;
 static MtLoader *loader;
 static FILE *mods_log;
 static unsigned running_count;
+static bool data_mods; /* game files come from mods */
 
 /* The stops game 3.0.0's main is built with (ps5/build/mod-sites.py): address, what it serves (observe 1 < take over 2 <
  * replace 3) and whether it is the mods' alone. Every mapped function has one, so the game reaches them all the time: the
@@ -649,6 +651,23 @@ static int be_screenshot(void *user, const char *path)
     return MT_OK;
 }
 
+/* The game's own files (data mods' check, patches): by RomFS path */
+static int be_game_has_file(void *user, const char *path)
+{
+    (void)user;
+    return hzn_romfs_file_size(path) >= 0;
+}
+static int64_t be_game_file_size(void *user, const char *path)
+{
+    (void)user;
+    return hzn_romfs_file_size(path);
+}
+static int64_t be_game_read(void *user, const char *path, uint64_t offset, void *buffer, uint64_t n)
+{
+    (void)user;
+    return hzn_romfs_file_read(path, offset, buffer, n);
+}
+
 /* The game's 2D shown or hidden (API 0.3): the core passes 0 while any mod hides it */
 volatile bool pokopia_mods_ui_hidden;
 static int be_ui_visible(void *user, int visible)
@@ -818,6 +837,9 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
         .audio_clear = be_audio_clear,
         .ui_visible = be_ui_visible,
         .screenshot = be_screenshot,
+        .game_has_file = be_game_has_file,
+        .game_file_size = be_game_file_size,
+        .game_read = be_game_read,
         .pad_read = be_pad_read,
         .pad_hold = be_pad_hold,
         .pad_block = be_pad_block,
@@ -854,6 +876,23 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
     log_line("Scanned: %d mod%s; starting", mt_loader_count(loader), mt_loader_count(loader) == 1 ? "" : "s");
     mt_loader_start(loader);
     log_line("Started");
+    /* data mods and patches: the patched files' folders join the list, then the list is laid over the RomFS */
+    const int patched = hzn_romfs_root ? mt_loader_apply_patches(loader) : 0;
+    if (patched > 0)
+        log_line("Patched %d game file%s", patched, patched == 1 ? "" : "s");
+    mt_loader_check_data(loader);
+    const int roots = mt_loader_overlay_count(loader);
+    if (roots > 0) {
+        const char *list[64];
+        int n = 0;
+        for (int i = 0; i < roots && n < 64; ++i)
+            if (mt_loader_overlay_root(loader, i))
+                list[n++] = mt_loader_overlay_root(loader, i);
+        const int laid = hzn_romfs_overlay(list, (size_t)n, mods_log);
+        log_line("Game files from mods: %d (from %d folder%s)", laid, n, n == 1 ? "" : "s");
+        if (laid > 0)
+            data_mods = true;
+    }
     for (int i = 0; i < mt_loader_count(loader); ++i) {
         const MtModInfo *m = mt_loader_info(loader, i);
         if (!m)
@@ -875,6 +914,8 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
                 set_bit(active_bits, address);
         }
     pokopia_mods_active = running_count > 0;
+    if (data_mods && !running_count)
+        running_count = 1; /* a data mod counts as running in the menu */
 }
 
 int pokopia_mods_hook(Ctx *context, uint64_t address)

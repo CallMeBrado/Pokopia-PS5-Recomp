@@ -65,6 +65,7 @@ static const char file_type[] = "IFile";
 void hzn_fsp_init(HznFsp *fsp, const char *romfs_root, HznFspWriteGuest write_guest,
                   HznFspClone clone, void *opaque)
 {
+    hzn_romfs_root = romfs_root; /* 1.5.0: mods' patches read the game's files */
     *fsp = (HznFsp){ .romfs_root = romfs_root, .write_guest = write_guest, .clone = clone,
                      .opaque = opaque, .next_object_id = DOMAIN_ROOT + 1 };
 }
