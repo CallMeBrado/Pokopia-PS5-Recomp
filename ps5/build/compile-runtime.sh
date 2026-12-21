@@ -29,7 +29,7 @@ c_sources=(
    third_party/pokopia-coop/coop_plat.c third_party/pokopia-coop/coop_disc.c third_party/pokopia-coop/coop_auth.c
    third_party/pokopia-coop/coop_interact.c third_party/pokopia-coop/coop_xlist.c
    toolchain/main.c
-   gfx-bridge/mods.c gfx-bridge/mods_draw.c gfx-bridge/mods_audio.c gfx-bridge/https.c gfx-bridge/mod_elf.c gfx-bridge/mod_libc.c third_party/modtopia/core/src/mt_ask.c third_party/modtopia/core/src/mt_config.c
+   gfx-bridge/mods.c gfx-bridge/mods_draw.c gfx-bridge/mods_audio.c gfx-bridge/https.c gfx-bridge/mod_elf.c gfx-bridge/mod_pe.c gfx-bridge/mod_libc.c third_party/modtopia/core/src/mt_ask.c third_party/modtopia/core/src/mt_config.c
    third_party/modtopia/core/src/mt_loader.c third_party/modtopia/core/src/mt_manifest.c third_party/modtopia/core/src/mt_net.c
    third_party/modtopia/core/src/mt_patch.c third_party/modtopia/core/src/mt_png.c third_party/modtopia/core/src/mt_runtime.c
    third_party/modtopia/core/src/mt_toml.c third_party/modtopia/core/src/mt_util.c third_party/modtopia/core/src/mt_version.c
@@ -63,7 +63,9 @@ compile() {
 }
 for src in "${c_sources[@]}"; do
    [[ $src == /* ]] || src="$POKOPIA/$src"
-   compile "$src" "$obj/$(basename "${src%.*}").o" -std=gnu11 "${PS5_ARCH[@]}" "${PS5_DEFS[@]}" "${PS5_INCS[@]}" -I "$POKOPIA/ps5/compat/vkloader"
+   # 1.5.0: mod_pe.c uses ms_abi, which the PS5 target does not offer: compiled for plain FreeBSD x86-64 (winbuild.py)
+   extra=(); [[ $(basename "$src") == mod_pe.c ]] && extra=(-target x86_64-pc-freebsd12 -D__PROSPERO__=1)
+   compile "$src" "$obj/$(basename "${src%.*}").o" -std=gnu11 "${PS5_ARCH[@]}" "${PS5_DEFS[@]}" "${PS5_INCS[@]}" -I "$POKOPIA/ps5/compat/vkloader" "${extra[@]}"
 done
 for src in "${cpp_sources[@]}"; do
    [[ $src == /* ]] || src="$POKOPIA/$src"

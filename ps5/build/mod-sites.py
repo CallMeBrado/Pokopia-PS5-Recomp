@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Hook stops for Modtopia mods in game 3.0.0's main, for the lift.
+"""Hook stops for Modtopia mods in game 3.0.0's (or 2.0.1's) main, for the lift.
 
 Modtopia mods hook the game at points: a mapped function by name (mappings/3.0.0.toml: "Camera::Update"), maybe at an
 offset into it, or module+offset with the instruction word expected there; each point is observe, take_over or replace.
@@ -18,6 +18,10 @@ already serve need no stop of their own.
         --mappings third_party/modtopia/mappings/3.0.0.toml --out ps5/builder/mods300.sites
         --inc gfx-bridge/mod_hooks300.inc [<mod.pkmod or mod.toml> ...]
 
+2.0.1 the same, with --exefs <2.0.1 exefs>, --base <upstream games/pkp/main.sites + ps5/builder/main-port.sites, as
+pipeline.py merges them> (named main201.sites), --mappings .../2.0.1.toml, --out ps5/builder/mods201.sites and
+--inc gfx-bridge/mod_hooks201.inc. Recompia's plan code reads the NSO with lz4: run it with the lifter's own Python.
+
 --inc lists every stop for the runtime: what it serves (hook_built_in) and whether it is the mods' alone (the runtime then
 skips the port's own hook checks there).
 """
@@ -27,7 +31,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-GAME = "3.0.0"
+GAME = "3.0.0"  # set from the mappings (3.0.0 or 2.0.1)
 
 
 def read_manifest(path):
@@ -42,18 +46,20 @@ def main():
     ap.add_argument("--recomp", required=True, type=Path)
     ap.add_argument("--exefs", required=True, type=Path)
     ap.add_argument("--base", required=True, type=Path, help="the sites main is lifted with anyway")
-    ap.add_argument("--mappings", required=True, type=Path, help="Modtopia's mappings for game 3.0.0")
+    ap.add_argument("--mappings", required=True, type=Path, help="Modtopia's mappings for the game (3.0.0 or 2.0.1)")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--inc", required=True, type=Path, help="the stops, for the runtime")
     ap.add_argument("mods", nargs="*", type=Path)
+    global GAME
     a = ap.parse_args()
     sys.path.insert(0, str(a.recomp))
     from nxrecomp import modplan
     from nxrecomp.config import load_game
 
     mappings = tomllib.loads(a.mappings.read_text(encoding="utf-8"))
-    if mappings.get("game") != GAME:
-        sys.exit("%s is not game %s's mappings" % (a.mappings, GAME))
+    GAME = mappings.get("game")
+    if GAME not in ("3.0.0", "2.0.1"):
+        sys.exit("%s: mappings for game %s, not 3.0.0 or 2.0.1" % (a.mappings, GAME))
     functions = mappings.get("functions", {})
     plan = modplan.Plan(game=GAME)
     seen = {}
@@ -112,8 +118,8 @@ def main():
     own = {line.split()[1] for line in new.get("main", [])}
     lines = ["# Modtopia hook stops for game %s's main (written by ps5/build/mod-sites.py; do not edit)." % GAME,
              "# The entry of every function in %s%s." % (a.mappings.name, mod_note),
-             "# %d points: %d need a stop of their own, %d use one of main300.sites'; %d refused." %
-             (len(built), len(own), len(built) - len(own), len(refused))]
+             "# %d points: %d need a stop of their own, %d use one of %s's; %d refused." %
+             (len(built), len(own), len(built) - len(own), a.base.name, len(refused))]
     lines += sorted(new.get("main", []), key=lambda l: int(l.split()[1], 16))
     a.out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     # for the runtime: what each stop serves (Modtopia's kinds: observe 1 < take_over 2 < replace 3), and 1 when the

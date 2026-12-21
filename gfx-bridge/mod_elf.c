@@ -340,6 +340,9 @@ static size_t x86_length(const uint8_t *p, size_t room, int *rip)
 }
 
 /* After the data moved: RIP-relative operands in the code that reach it, read from the executable sections. */
+/* for mod_pe.c (Windows mods): the same decoder */
+size_t pokopia_x86_length(const uint8_t *p, size_t room, int *rip) { return x86_length(p, room, rip); }
+
 static bool shift_data(Loader *l)
 {
     ModLib *m = l->lib;
@@ -594,9 +597,42 @@ static void unload(ModLib *m)
     free(m);
 }
 
+/* mod_pe.c: Windows mods (bin/windows-x64/mod.dll) */
+int pokopia_pe_is(const void *lib);
+void *pokopia_pe_open(const uint8_t *file, size_t size, char *err, size_t errn);
+void *pokopia_pe_sym(void *lib, const char *name);
+
+static void *open_dll(const char *path, char *err, size_t errn)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(err, errn, "cannot open %s", path);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *data = size > 0 && size < (64l << 20) ? malloc((size_t)size) : NULL;
+    const bool read = data && fread(data, 1, (size_t)size, f) == (size_t)size;
+    fclose(f);
+    pokopia_mods_trace("lib %s: open (Windows DLL)", path);
+    void *lib = read ? pokopia_pe_open(data, (size_t)size, err, errn) : NULL;
+    if (!read)
+        snprintf(err, errn, "cannot read %s", path);
+    free(data);
+    if (!lib)
+        pokopia_mods_trace("lib: %s", err);
+    return lib;
+}
+
 void *pokopia_mod_lib_open(const char *path, char *err, size_t errn)
 {
     char scratch[8];
+    {
+        const size_t n = strlen(path);
+        if (n > 4 && !strcmp(path + n - 4, ".dll"))
+            return open_dll(path, err ? err : scratch, err ? errn : sizeof scratch);
+    }
     Loader l = {.error = err ? err : scratch, .error_size = err ? errn : sizeof scratch};
     l.lib = calloc(1, sizeof *l.lib);
     if (!l.lib)
@@ -661,6 +697,8 @@ void *pokopia_mod_tls_get_addr(const TlsIndex *index)
 
 void *pokopia_mod_lib_sym(void *lib, const char *name)
 {
+    if (pokopia_pe_is(lib))
+        return pokopia_pe_sym(lib, name);
     const ModLib *m = lib;
     for (size_t i = 1; i < m->symbol_count; ++i) {
         const Elf64_Sym *s = &m->symbols[i];

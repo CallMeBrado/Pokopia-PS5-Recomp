@@ -34,7 +34,7 @@
 
 #define MODS_LOG "/data/pokopia/mods-log.txt"
 #define MODS_CONFIG "/data/pokopia/mods-config"
-#define MODS_MAPPINGS "/app0/modtopia" /* 3.0.0.toml, shipped with the title (third_party/modtopia/mappings) */
+#define MODS_MAPPINGS "/app0/modtopia" /* 3.0.0.toml and 2.0.1.toml, shipped with the title (third_party/modtopia/mappings) */
 #define GUEST_LIMIT (UINT64_C(1) << 39)
 
 volatile bool pokopia_mods_active;
@@ -42,21 +42,27 @@ static MtLoader *loader;
 static FILE *mods_log;
 static unsigned running_count;
 static bool data_mods; /* game files come from mods */
+static const char *running_game = "3.0.0"; /* the game version mods start for (the hub's list follows it) */
 static unsigned char *start_on; /* each mod's switch at this start (the Mods page: "on next start") */
 static unsigned char *allowed;  /* each mod whose new code the player allowed in this run */
 static bool code_allowed;       /* the player allowed new code in this run: it runs after a restart */
 
-/* The stops game 3.0.0's main is built with (ps5/build/mod-sites.py): address, what it serves (observe 1 < take over 2 <
- * replace 3) and whether it is the mods' alone. Every mapped function has one, so the game reaches them all the time: the
- * runtime asks pokopia_mods_point first, three bit lookups (stop, the mods' alone, a running mod's), and the port's own
- * hook checks are skipped at the mods' stops. */
-static const struct {
+/* The stops game 3.0.0's and 2.0.1's main are built with (ps5/build/mod-sites.py): address, what it serves (observe 1 <
+ * take over 2 < replace 3) and whether it is the mods' alone. Every mapped function has one, so the game reaches them all
+ * the time: the runtime asks pokopia_mods_point first, three bit lookups (stop, the mods' alone, a running mod's), and
+ * the port's own hook checks are skipped at the mods' stops. */
+typedef struct {
     uint64_t address;
     int serves, own;
-} built_points[] = {
+} BuiltPoint;
+static const BuiltPoint built_points300[] = {
 #include "mod_hooks300.inc"
 };
-enum { POINT_COUNT = sizeof built_points / sizeof built_points[0] };
+static const BuiltPoint built_points201[] = {
+#include "mod_hooks201.inc"
+};
+static const BuiltPoint *built_points = built_points300;
+static size_t POINT_COUNT = sizeof built_points300 / sizeof built_points300[0];
 static uint64_t point_low, point_high;
 static uint8_t *stop_bits, *own_bits, *active_bits; /* a bit an instruction from point_low */
 
@@ -286,7 +292,7 @@ static int be_call_original(void *user, void *host_ctx, uint64_t site)
 
 static int built_serves(uint64_t address)
 {
-    size_t lo = 0, hi = sizeof built_points / sizeof built_points[0];
+    size_t lo = 0, hi = POINT_COUNT;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
         if (built_points[mid].address < address)
@@ -294,7 +300,7 @@ static int built_serves(uint64_t address)
         else
             hi = mid;
     }
-    return lo < sizeof built_points / sizeof built_points[0] && built_points[lo].address == address
+    return lo < POINT_COUNT && built_points[lo].address == address
                ? built_points[lo].serves
                : 0;
 }
@@ -798,6 +804,27 @@ void pokopia_mods_pad(HznHidPad *pad)
 
 /* --- the game's side ----------------------------------------------------------------------------------------------- */
 
+/* A mod's name or text in the letters the menus' font has: UTF-8 accents dropped (e -> e), other characters left out */
+static void ascii_copy(char *out, size_t room, const char *in)
+{
+    static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"; /* U+00C0.. */
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p && n + 1 < room;) {
+        unsigned c = *p++;
+        if (c >= 0xc0) {
+            const int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
+            c &= more == 3 ? 7 : more == 2 ? 15 : 31;
+            for (int k = 0; k < more && *p; ++k)
+                c = c << 6 | (*p++ & 63);
+        }
+        const char a = c < 128 ? (char)c : c >= 0xc0 && c <= 0xff ? latin[c - 0xc0] : c == 0x2019 ? '\'' : 0;
+        if (a)
+            out[n++] = a;
+    }
+    if (room)
+        out[n] = '\0';
+}
+
 /* --- code the player has not allowed yet: held this run, and asked about once the game shows (Yes allows it and
  * restarts, No switches those mods off; the Mods page can switch them on again, which asks again) --- */
 static bool held_new_code(const MtModInfo *m)
@@ -836,8 +863,10 @@ static void ask_new_code(void)
         if (!held_new_code(m))
             continue;
         const size_t at = strlen(names);
+        char name[64];
+        ascii_copy(name, sizeof name, m->name);
         if (held < 3)
-            snprintf(names + at, sizeof names - at, "%s%s", held ? ", " : "", m->name);
+            snprintf(names + at, sizeof names - at, "%s%s", held ? ", " : "", name);
         ++held;
     }
     if (!held)
@@ -868,6 +897,8 @@ bool pokopia_mods_relaunch(void)
 }
 
 /* --- the Mods page --- */
+const char *pokopia_mods_game(void) { return running_game; }
+
 unsigned pokopia_mods_list_count(void)
 {
     return loader ? (unsigned)mt_loader_count(loader) : 0;
@@ -884,7 +915,7 @@ bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row)
     if (!m)
         return false;
     memset(row, 0, sizeof *row);
-    snprintf(row->name, sizeof row->name, "%s", m->name && *m->name ? m->name : m->id);
+    ascii_copy(row->name, sizeof row->name, m->name && *m->name ? m->name : m->id);
     snprintf(row->version, sizeof row->version, "%s", m->version ? m->version : "");
     row->on = m->enabled != 0;
     row->new_code = held_new_code(m) && !(allowed && allowed[i]);
@@ -905,8 +936,10 @@ bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row)
     else
         status = "Not loaded";
     snprintf(row->status, sizeof row->status, "%s", status);
-    snprintf(row->detail, sizeof row->detail, "%s%s%s", m->description ? m->description : "",
+    char detail[sizeof row->detail];
+    snprintf(detail, sizeof detail, "%s%s%s", m->description ? m->description : "",
              m->message && *m->message ? "  " : "", m->message ? m->message : "");
+    ascii_copy(row->detail, sizeof row->detail, detail);
     const int n = mt_setting_count(loader, (int)i);
     for (int k = 0; k < n; ++k) {
         const MtSettingInfo *info = mt_setting_info(loader, (int)i, k);
@@ -922,13 +955,14 @@ bool pokopia_mods_list_switch(unsigned i, char *message, size_t room)
     if (!m)
         return false;
     const int on = !m->enabled;
-    const char *name = m->name && *m->name ? m->name : m->id;
+    char name[64], blocker[64];
+    ascii_copy(name, sizeof name, m->name && *m->name ? m->name : m->id);
     const int r = mt_loader_set_enabled(loader, m->id, on);
     if (r == MT_ERR_STATE) {
         const int other = mt_loader_blocker(loader, m->id);
         const MtModInfo *b = other >= 0 ? mt_loader_info(loader, other) : NULL;
-        snprintf(message, room, "%s can't run with %s. Switch %s off first.", name, b ? b->name : "another mod",
-                 b ? b->name : "it");
+        ascii_copy(blocker, sizeof blocker, b ? b->name : "another mod");
+        snprintf(message, room, "%s can't run with %s. Switch %s off first.", name, blocker, b ? blocker : "it");
         return false;
     }
     if (r != MT_OK) {
@@ -1124,16 +1158,21 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
 {
     mkdir(POKOPIA_MODS_DIR, 0777);
     mods_log = fopen(MODS_LOG, "w");
-    index_points();
-    if (!game_version || strcmp(game_version, "3.0.0")) {
-        log_line("Mods run with game 3.0.0 only; this is %s", game_version ? game_version : "unknown");
+    if (!game_version || (strcmp(game_version, "3.0.0") && strcmp(game_version, "2.0.1"))) {
+        log_line("Mods run with game 3.0.0 or 2.0.1; this is %s", game_version ? game_version : "unknown");
         return;
     }
+    running_game = game_version;
+    if (!strcmp(game_version, "2.0.1")) {
+        built_points = built_points201;
+        POINT_COUNT = sizeof built_points201 / sizeof built_points201[0];
+    }
+    index_points();
     static MtBackend be;
     be = (MtBackend){
         .size = sizeof be,
         .host_name = "Pokopia PS5 " POKOPIA_PORT_VERSION,
-        .game_version = "3.0.0",
+        .game_version = game_version,
         .game_build_id = build_id,
         .platform = "linux-x64", /* the PS5 runs mods' linux-x64 libraries (mod_elf.c) */
         .log = be_log,
@@ -1308,6 +1347,7 @@ bool pokopia_mods_setting_row(unsigned mod, unsigned i, char *label, size_t labe
 void pokopia_mods_setting_change(unsigned mod, unsigned i, int step) { (void)mod, (void)i, (void)step; }
 const char *pokopia_mods_setting_description(unsigned mod, unsigned i) { (void)mod, (void)i; return ""; }
 bool pokopia_mods_relaunch(void) { return false; }
+const char *pokopia_mods_game(void) { return "3.0.0"; }
 bool pokopia_mods_question_take(char *title, size_t title_room, char *message, size_t message_room)
 {
     (void)title, (void)title_room, (void)message, (void)message_room;
@@ -1393,7 +1433,8 @@ static const char *check_package(const char *path)
             manifest = true;
         if (n > 4 && !memcmp(name, "bin/", 4))
             any_code = true;
-        if (n == 20 && !memcmp(name, "bin/linux-x64/mod.so", 20))
+        if ((n == 20 && !memcmp(name, "bin/linux-x64/mod.so", 20)) ||
+            (n == 23 && !memcmp(name, "bin/windows-x64/mod.dll", 23))) /* a Windows build runs too (mod_pe.c) */
             linux_code = true;
         at += 46 + n + extra + comment;
     }
@@ -1401,7 +1442,7 @@ static const char *check_package(const char *path)
     if (!manifest)
         return "has no mod.toml";
     if (any_code && !linux_code)
-        return "has no linux-x64 library, which the PS5 runs";
+        return "has no linux-x64 or windows-x64 library, which the PS5 runs";
     return NULL;
 }
 
@@ -1469,7 +1510,7 @@ int pokopia_mods_import(char *message, size_t room)
         snprintf(message, room,
                  "No mods found. Put .pkmod files on a USB drive (at the top, or in a folder named Pokopia), plug it "
                  "into the PS5 and choose Import mods again. Or copy them by FTP to " POKOPIA_MODS_DIR
-                 ". Mods need game version 3.0.0.");
+                 ". Mods need game version 3.0.0 or 2.0.1.");
         return 0;
     }
     if (!imported) {
@@ -1482,8 +1523,8 @@ int pokopia_mods_import(char *message, size_t room)
 }
 
 /* --- the mod hub (Port settings > Game > Mods > Get mods): the Modtopia hub's list (hub/resolved.json, made hourly
- * from each listed repository's latest release), the mods for this game version that the PS5 can run (a linux-x64
- * build), downloaded on a thread of their own, checked against the list's size and SHA-256, and put in the mods
+ * from each listed repository's latest release), the mods for this game version that the PS5 can run (a linux-x64 or
+ * windows-x64 build), downloaded on a thread of their own, checked against the list's size and SHA-256, and put in the mods
  * folder (an older copy of the same mod is removed). They load at the next start. --- */
 #ifdef __PROSPERO__
 unsigned pokopia_hub_seq;
@@ -1701,10 +1742,10 @@ static bool json_object(Json *j, HubMod *m, bool download)
             ok = json_strings(j, m->warnings, sizeof m->warnings);
         else if (!strcmp(key, "game")) {
             ok = json_strings(j, list, sizeof list);
-            m->game_ok = has_word(list, "3.0.0");
+            m->game_ok = has_word(list, running_game);
         } else if (!strcmp(key, "platforms")) {
             ok = json_strings(j, list, sizeof list);
-            m->platform_ok = has_word(list, "linux-x64");
+            m->platform_ok = has_word(list, "linux-x64") || has_word(list, "windows-x64"); /* mod_pe.c */
         } else if (!strcmp(key, "download")) {
             json_space(j);
             ok = j->p < j->end && *j->p == '{' ? json_object(j, m, true) : json_skip(j);
@@ -1723,7 +1764,8 @@ static bool json_object(Json *j, HubMod *m, bool download)
     }
 }
 
-/* the mods of the list the PS5 can use: status ok, made for 3.0.0, with a linux-x64 build, and not left out */
+/* the mods of the list the PS5 can use: status ok, made for this game version, with a linux-x64 or windows-x64 build,
+ * and not left out */
 static unsigned hub_parse(const char *text, size_t n, HubMod *mods, unsigned room)
 {
     Json j = {text, text + n};

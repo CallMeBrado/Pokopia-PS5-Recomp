@@ -555,11 +555,13 @@ class Builder:
                 if not sites.exists() or sites.read_text() != merged:
                     sites.write_text(merged)
             elif name == "main":
-                # upstream's sites plus the port's own (main-port.sites: the controller speaker hooks)
+                # upstream's sites plus the port's own (main-port.sites: the controller speaker hooks) and the mods'
+                # (mods201.sites, ps5/build/mod-sites.py)
                 sites = self.work / "lift" / "main.sites"
                 sites.parent.mkdir(parents=True, exist_ok=True)
                 merged = (self.upstream_recomp / "games/pkp/main.sites").read_text().rstrip("\n") + "\n" + \
-                    (HERE / "main-port.sites").read_text()
+                    (HERE / "main-port.sites").read_text().rstrip("\n") + "\n" + \
+                    (HERE / "mods201.sites").read_text()  # 1.5.0: the Modtopia mods' hook points for 2.0.1
                 if not sites.exists() or sites.read_text() != merged:
                     sites.write_text(merged)
             elif name == "sdk":

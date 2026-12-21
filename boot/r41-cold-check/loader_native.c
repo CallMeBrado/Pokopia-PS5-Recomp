@@ -8787,11 +8787,14 @@ int pokopia_guest_probe(FILE *log)
 #endif
 #if defined(POKOPIA_GFX) && !defined(_WIN32)
     /* 1.5.0: Modtopia mods (gfx-bridge/mods.c), once the game's modules are in memory and before any of its code runs:
-     * game 3.0.0's main is built with their hook points */
-    if (game_is_300()) {
+     * main is built with their hook points (3.0.0, 2.0.1). main's build id is the mappings' and mods' check (20 bytes) */
+    {
+        const char *version = pokopia_game && pokopia_game->game_version ? pokopia_game->game_version : "";
         hzn_romfs_root = game_romfs_root(); /* the mods' patches read the game's files */
-        /* main's build id (the mappings' and mods' check): its 20 bytes, hex */
-        pokopia_mods_start("3.0.0", "24b7f2793553d9d274609fdd0db4b90f032c50db");
+        if (game_is_300())
+            pokopia_mods_start("3.0.0", "24b7f2793553d9d274609fdd0db4b90f032c50db");
+        else if (!strncmp(version, "2.0.1", 5))
+            pokopia_mods_start("2.0.1", "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e");
         fprintf(probe_log, "Mods: %u running of %u installed (mods-log.txt)\n", pokopia_mods_running(),
                 pokopia_mods_installed());
         fflush(probe_log);

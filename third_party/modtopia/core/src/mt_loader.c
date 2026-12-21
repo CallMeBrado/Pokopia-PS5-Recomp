@@ -385,6 +385,18 @@ static void mod_code_and_data(MtLoader *L, Mod *m) {
     char *bin = mt_path_join(m->dir, "bin");
     if (mt_is_dir(bin)) {
         char *pd = mt_path_join(bin, L->be.platform), *lib = mt_path_join(pd, lib_name(L->be.platform));
+#ifdef __PROSPERO__
+        /* Pokopia PS5: a mod with only a Windows build runs its mod.dll (gfx-bridge/mod_pe.c) */
+        if (!mt_is_file(lib)) {
+            char *wd = mt_path_join(bin, "windows-x64"), *wl = mt_path_join(wd, "mod.dll");
+            if (mt_is_file(wl)) {
+                free(pd), free(lib);
+                pd = wd, lib = wl;
+            } else {
+                free(wd), free(wl);
+            }
+        }
+#endif
         m->info.flags |= MT_MOD_HAS_CODE;
         if (mt_is_file(lib)) {
             m->lib_path = mt_strdup(lib);
@@ -683,7 +695,11 @@ static void check_mod(MtLoader *L, Mod *m) {
         mt_mod_message(m, MT_STATE_OFF, "made for game version%s %s, not %s", x->games.n > 1 ? "s" : "", x->games.v[0], L->be.game_version);
         return;
     }
-    if (x->platforms.n && mt_strs_find(&x->platforms, L->be.platform) < 0) {
+    if (x->platforms.n && mt_strs_find(&x->platforms, L->be.platform) < 0
+#ifdef __PROSPERO__
+        && mt_strs_find(&x->platforms, "windows-x64") < 0 /* Pokopia PS5: Windows mods run too */
+#endif
+    ) {
         mt_mod_message(m, MT_STATE_OFF, "not made for %s", L->be.platform);
         return;
     }

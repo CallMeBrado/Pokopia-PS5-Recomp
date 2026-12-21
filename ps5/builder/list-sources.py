@@ -26,7 +26,7 @@ SCRIPTS = [
     "ps5/build/prepare-packed-floats.py", "ps5/build/pack-shaders.py", "ps5/title/param.json",
     "third_party/mihawkgen/models/network.fgw", "third_party/mihawkgen/LICENSE.md", "third_party/lsfg/LICENSE",
     "third_party/lsfg/README.md", "third_party/modtopia/LICENSE", "third_party/modtopia/README.md",
-    "third_party/modtopia/mappings/3.0.0.toml", "ps5/title/splash/splash.qoi",
+    "third_party/modtopia/mappings/3.0.0.toml", "third_party/modtopia/mappings/2.0.1.toml", "ps5/title/splash/splash.qoi",
     "cpu-probe/generate.py", "loader-probe/prepare.py", "sdk-bringup/worker-site.py",
     "sdk-bringup/graphics-sites.py", "gfx-bridge/build-romfs-index.py",
     "ps5/game-api/game_exports.cpp", "ps5/game-api/pokopia_game_api.h", "ps5/builder/VERSION",

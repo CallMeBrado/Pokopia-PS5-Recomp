@@ -1396,8 +1396,8 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
             snprintf(label, sizeof label, "Get mods from the Modtopia hub");
             snprintf(value, sizeof value, "Browse");
             if (selected)
-                detail = "The community's mods for game 3.0.0 that run on the PS5, downloaded over the internet. Nobody "
-                         "reviews them: only get mods you trust.";
+                detail = "The community's mods for your game version that run on the PS5, downloaded over the internet. "
+                         "Nobody reviews them: only get mods you trust.";
         } else if (kinds[i] == MODS_ROW_IMPORT) {
             snprintf(label, sizeof label, "Import mods from USB");
             snprintf(value, sizeof value, "Import");
@@ -1456,8 +1456,8 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
     if (!in_settings && count == 2)
         draw_wrapped(c, x + (int)(20 * s), border + head + (int)(40 * s) + row_h + gap + (int)(60 * s), w - (int)(40 * s),
                      (int)(56 * s),
-                     "No mods yet. Browse the Modtopia hub above, or put .pkmod files for game 3.0.0 on a USB drive and "
-                     "choose Import, or copy them to /data/pokopia/mods with FTP.",
+                     "No mods yet. Browse the Modtopia hub above, or put .pkmod files for your game version on a USB "
+                     "drive and choose Import, or copy them to /data/pokopia/mods with FTP.",
                      0.56f * s, ink, 4);
 
     /* the selected row's description */
@@ -1524,9 +1524,11 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     char version_hint[64];
     snprintf(version_hint, sizeof version_hint, "Pokopia PS5 version %s", pokopia_port_version);
     const bool mods_restart = menu->mods && pokopia_mods_restart_pending();
+    char mods_hint[64];
+    snprintf(mods_hint, sizeof mods_hint, "Modtopia mods for Pokopia %s", pokopia_mods_game());
     const char *const hint = menu->updates ? version_hint
                              : mods_restart ? "Mod changes apply after restarting the game"
-                             : menu->mods   ? "Modtopia mods for Pokopia 3.0.0"
+                             : menu->mods   ? mods_hint
                              : restart      ? "Render resolution applies after restarting the game"
                                             : "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,

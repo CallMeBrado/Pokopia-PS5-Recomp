@@ -244,6 +244,10 @@ class Build:
         obj = self.runtime_obj()
         units = [(s, obj / (s.stem + ".o"), ["-std=gnu11"] + arch + defs + incs + ["-I", str(REPO / "ps5/compat/vkloader")])
                  for s in c_sources]
+        # 1.5.0: Windows mods (gfx-bridge/mod_pe.c) call and are called the Microsoft way (ms_abi), which the PS5
+        # target does not offer: that file is compiled for plain FreeBSD x86-64 (the same System V ELF objects)
+        units = [(s, o, f + (["-target", "x86_64-pc-freebsd12", "-D__PROSPERO__=1"] if s.name == "mod_pe.c" else []))
+                 for s, o, f in units]
         units += [(s, obj / (s.stem + ".o"), ["-std=c++20", "-fno-exceptions", "-fno-rtti"] + arch + defs + incs + cpp_incs)
                   for s in cpp_sources]
         self.compile_all(units, "runtime")
@@ -409,9 +413,10 @@ class Build:
         (out / "framegen").mkdir()
         shutil.copy2(REPO / "third_party/mihawkgen/models/network.fgw", out / "framegen/network.fgw")
         shutil.copy2(REPO / "third_party/mihawkgen/LICENSE.md", out / "framegen/LICENSE.md")
-        # 1.5.0: Modtopia's names for game 3.0.0's functions (gfx-bridge/mods.c reads /app0/modtopia/3.0.0.toml)
+        # 1.5.0: Modtopia's names for game 3.0.0's and 2.0.1's functions (gfx-bridge/mods.c: /app0/modtopia/<game>.toml)
         (out / "modtopia").mkdir()
         shutil.copy2(REPO / "third_party/modtopia/mappings/3.0.0.toml", out / "modtopia/3.0.0.toml")
+        shutil.copy2(REPO / "third_party/modtopia/mappings/2.0.1.toml", out / "modtopia/2.0.1.toml")
         shutil.copy2(REPO / "third_party/modtopia/LICENSE", out / "modtopia/LICENSE")
         # 1.3.4: the 4K launch splash (gfx-bridge/splash.c reads /app0/splash.qoi first)
         shutil.copy2(REPO / "ps5/title/splash/splash.qoi", out / "splash.qoi")

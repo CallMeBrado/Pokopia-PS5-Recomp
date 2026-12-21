@@ -670,7 +670,14 @@ int mt_loader_start(MtLoader *L) {
         MtModInitFn init = (MtModInitFn)mt_lib_sym(m->lib, m->m.entry);
         if (!init) { mt_mod_message(m, MT_STATE_ERROR, "its code has no entry point %s", m->m.entry); mt_log(L, MT_LOG_ERROR, "%s: %s", m->m.id, m->msg); continue; }
         m->info.started = 1;   /* before the call: a config callback it registers may fire */
+#ifdef __PROSPERO__
+        /* Pokopia PS5: a Windows mod's entry is called the Microsoft way (gfx-bridge/mod_pe.c) */
+        extern int pokopia_pe_is(const void *lib);
+        extern int pokopia_pe_call_init(void *init, const MtHost *host, MtMod *mod);
+        int rc = pokopia_pe_is(m->lib) ? pokopia_pe_call_init((void *)init, &L->host, m) : init(&L->host, m);
+#else
         int rc = init(&L->host, m);
+#endif
         if (rc != MT_OK) {
             m->info.started = 0;
             mt_mod_message(m, MT_STATE_ERROR, "its start failed (code %d)", rc);

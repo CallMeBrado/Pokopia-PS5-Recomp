@@ -78,6 +78,8 @@ bool pokopia_mods_setting_row(unsigned mod, unsigned i, char *label, size_t labe
 void pokopia_mods_setting_change(unsigned mod, unsigned i, int step);
 /* A setting's description (for the line under the list), "" when none. */
 const char *pokopia_mods_setting_description(unsigned mod, unsigned i);
+/* The game version mods run for ("3.0.0" or "2.0.1"). */
+const char *pokopia_mods_game(void);
 /* Restarts the game (the title starts again); false when it could not. */
 bool pokopia_mods_relaunch(void);
 

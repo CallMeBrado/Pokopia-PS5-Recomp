@@ -37,8 +37,11 @@ gfx-bridge/lsfg_glue.cpp
 gfx-bridge/lsfg_glue.h
 gfx-bridge/make-setup-page.py
 gfx-bridge/mod_elf.c
+gfx-bridge/mod_hooks201.inc
 gfx-bridge/mod_hooks300.inc
 gfx-bridge/mod_libc.c
+gfx-bridge/mod_pe.c
+gfx-bridge/mod_pe_host.inc
 gfx-bridge/mods.c
 gfx-bridge/mods.h
 gfx-bridge/mods_audio.c
@@ -275,6 +278,7 @@ third_party/modtopia/core/src/mt_toml.c
 third_party/modtopia/core/src/mt_util.c
 third_party/modtopia/core/src/mt_version.c
 third_party/modtopia/core/src/mt_zip.c
+third_party/modtopia/mappings/2.0.1.toml
 third_party/modtopia/mappings/3.0.0.toml
 third_party/modtopia/sdk/include/modtopia/modtopia.h
 third_party/modtopia/sdk/include/modtopia/modtopia_host.h

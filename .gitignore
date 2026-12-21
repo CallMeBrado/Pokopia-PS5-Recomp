@@ -76,3 +76,5 @@ ps5/ctl/*.elf
 !/ps5/builder/mods300.sites
 !/third_party/modtopia/LICENSE
 !/third_party/modtopia/mappings/3.0.0.toml
+!/third_party/modtopia/mappings/2.0.1.toml
+!/ps5/builder/mods201.sites

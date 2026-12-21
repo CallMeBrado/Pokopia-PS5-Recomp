@@ -36,7 +36,7 @@ PYTHON = ("https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.
 # by ps5/build/build-native-tool.cmd; toolchain 1 was 1a1357e7...c6447684.
 TOOLCHAIN_SHA256 = "30cdc3daad163674c748ae04ce9b1f088cc8670ee3c489546ac1d4cb65749811"
 
-BUILDER_FILES = ["pipeline.py", "shader_order.txt", "default-icon0.png", "main-port.sites", "main300.sites", "mods300.sites"]
+BUILDER_FILES = ["pipeline.py", "shader_order.txt", "default-icon0.png", "main-port.sites", "main300.sites", "mods300.sites", "mods201.sites"]
 
 README = """Pokopia PS5 Builder {version}
 
