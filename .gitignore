@@ -18,6 +18,7 @@
 !/ps5/build/build-native-tool.cmd
 !/ps5/builder/build-nup-extract.cmd
 !/third_party/zstd/LICENSE
+!/third_party/lsfg/LICENSE
 !.gitignore
 
 # Screenshots used by the README
