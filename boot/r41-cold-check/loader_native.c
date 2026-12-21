@@ -5119,6 +5119,7 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
                                 pokopia_settings.upscaler == POKOPIA_UPSCALER_FSR && refreshes >= 2 &&
                                 !pokopia_frame_loading;
         live_output.fg_repeat = refreshes / 2 ? refreshes / 2 : 1;
+        live_output.fg_kind = pokopia_settings.frame_generation; /* 1.5.0: MihawkGen or Lossless */
     }
     /* While the launch splash is up, the game's frames are not shown (its lone early frame is black): the splash
      * thread closes the splash once the game draws steadily. */

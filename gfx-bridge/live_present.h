@@ -105,6 +105,13 @@ typedef struct {
      * real frame. fg_generated counts generated frames shown. */
     bool fg_wanted, fg_tried, fg_ready, fg_have_prev;
     void *fg_ctx;
+    /* 1.5.0: which generator fg_wanted asks for (POKOPIA_FRAMEGEN_MIHAWK or _LOSSLESS, set by the caller with it).
+     * Lossless (gfx-bridge/lsfg_glue.cpp) is made on first use, once; fg_shown is the image the generated frame is
+     * shown from (fg_out, or the Lossless context's own). */
+    unsigned fg_kind, fg_kind_last;
+    bool fg_images_tried, fg_images_ready, lsfg_tried;
+    void *lsfg_ctx;
+    VkImage fg_shown;
     VkImage fg_hist[2], fg_out;
     VkDeviceMemory fg_hist_memory[2], fg_out_memory;
     VkImageView fg_hist_views[2], fg_out_view;

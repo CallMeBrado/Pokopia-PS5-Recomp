@@ -15,6 +15,10 @@ The project as a whole is licensed under the GNU General Public License, version
 | pokopia-native's co-op module (Link Play), as vendored with extensions by Recompia (`Dittobyte/Recompia`) | `third_party/pokopia-coop/` | MIT (`third_party/pokopia-coop/LICENSE`); Recompia's changes GPL-3.0 |
 | Recompia's ldn:u and socket service glue, adapted to C | `horizon/ldn.c`, `horizon/bsd_ssl.c`, `gfx-bridge/linkplay.c` | GPL-3.0 |
 | MihawkGen (`mihawk-99/PS5_MihawkGen`): frame generation, its network weights included | `third_party/mihawkgen/` (glue in `gfx-bridge/framegen_glue.cpp`) | GPL-3.0-or-later (`third_party/mihawkgen/LICENSE.md`) |
+| Lossless Scaling frame generation passes (LSFG 3.1) from lsfg-vk and the Eden Emulator Project, as adapted for the PS5 by PS5_WindWakerHD-Lossless (`rimidalv333/PS5_WindWakerHD-Lossless`) | `third_party/lsfg/` (glue in `gfx-bridge/lsfg_glue.cpp`) | GPL-3.0-or-later (`third_party/lsfg/LICENSE`) |
+
+Lossless Scaling itself, its shaders included, belongs to THS and is not part of this repository or of any
+release: Lossless frame generation reads the shaders at run time from the player's own copy (`Lossless.dll`).
 
 Sony's PS5 system libraries are used through the console's own system interfaces; they are not
 part of this repository.

@@ -36,6 +36,10 @@ cpp_sources=(
    "$PINNED/tools/tiling/src/tegra_tiling.cpp"
    gfx-bridge/framegen_glue.cpp third_party/mihawkgen/src/fg_common.cpp third_party/mihawkgen/src/fg_neural.cpp
    third_party/mihawkgen/src/fg_splat.cpp third_party/mihawkgen/src/fg_vulkan.cpp
+   gfx-bridge/lsfg_glue.cpp third_party/lsfg/src/lsfg_alpha.cpp third_party/lsfg/src/lsfg_beta.cpp
+   third_party/lsfg/src/lsfg_chain.cpp third_party/lsfg/src/lsfg_common.cpp third_party/lsfg/src/lsfg_delta.cpp
+   third_party/lsfg/src/lsfg_dll.cpp third_party/lsfg/src/lsfg_gamma.cpp third_party/lsfg/src/lsfg_generate.cpp
+   third_party/lsfg/src/lsfg_mipmaps.cpp third_party/lsfg/src/lsfg_shaders.cpp third_party/lsfg/src/lsfg_shim.cpp
 )
 cpp_incs=(-I "$POKOPIA/gfx-bridge/nvn-layout-include" -I "$POKOPIA/third_party/mihawkgen/include" -I "$PINNED/runtime/include"
    -I "$PINNED/runtime/src/gfx/nvn" -I "$PINNED/runtime/src/gfx/nvn/third_party"

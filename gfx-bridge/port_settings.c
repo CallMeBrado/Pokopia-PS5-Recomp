@@ -69,8 +69,8 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
         /* "link_play" (1.2.8-1.2.9, hidden, written as 0 everywhere) is ignored: Link Play is on by default now */
         else if (!strcmp(key, "internet_link_play"))
             settings->link_play = value != 0;
-        else if (!strcmp(key, "frame_generation"))
-            settings->frame_generation = value != 0;
+        else if (!strcmp(key, "frame_generation") && value < POKOPIA_FRAMEGEN_KINDS)
+            settings->frame_generation = value;
         else if (!strcmp(key, "controller_speaker") && pokopia_settings_speaker_valid(value))
             settings->speaker_volume = value;
         else if (!strcmp(key, "vibration") && value < POKOPIA_RUMBLE_LEVELS)
@@ -100,8 +100,8 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
             "# internet_link_play: 1 lets the game's Link Play reach other players over the internet (PS5 and Recompia\n"
             "# on PC) through Recompia's relay, 0 turns it off\n"
             "internet_link_play = %u\n"
-            "# frame_generation: 1 shows a generated frame between every two (60 fps as 120, 30 as 60; with FSR),\n"
-            "# 0 off\n"
+            "# frame_generation: a generated frame between every two (60 fps as 120, 30 as 60; with FSR): 1 MihawkGen,\n"
+            "# 2 Lossless Scaling (needs your own Lossless.dll in the game's data folder), 0 off\n"
             "frame_generation = %u\n"
             "# controller_speaker: Pokemon sounds on the DualSense speaker at 25, 50, 75 or 100 (percent), 0 on the TV\n"
             "controller_speaker = %u\n"

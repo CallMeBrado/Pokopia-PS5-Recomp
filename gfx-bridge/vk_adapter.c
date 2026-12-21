@@ -1255,8 +1255,15 @@ static bool select_device(PokopiaVkAdapter *adapter, PFN_vkGetInstanceProcAddr p
     adapter->features.textureCompressionBC = available.textureCompressionBC;
     adapter->features.textureCompressionETC2 = available.textureCompressionETC2;
     adapter->features.textureCompressionASTC_LDR = available.textureCompressionASTC_LDR;
+    /* Lossless frame generation's shaders (lsfg_glue.cpp) write storage images of any format */
+    adapter->features.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
+    adapter->features.shaderStorageImageWriteWithoutFormat = available.shaderStorageImageWriteWithoutFormat;
     return true;
 }
+
+/* 1.5.0: the device has what Lossless frame generation's shaders need (lsfg_glue.cpp); NULL when it has, else the
+ * first missing feature. Set by pokopia_vk_open. */
+const char *pokopia_vk_lsfg_missing = "a Vulkan device";
 
 bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
 {
@@ -1293,7 +1300,9 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
 #if defined(__PROSPERO__)
     const char *instance_extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME };
     /* R78: guest memory imported for vertex and index reads (live_draw_generic.inc). */
-    const char *device_extensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME };
+    /* the last is dropped when the driver lacks it: Lossless frame generation's null descriptors */
+    const char *device_extensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME,
+                                        VK_EXT_ROBUSTNESS_2_EXTENSION_NAME };
 #elif !defined(_WIN32)
     const char *instance_extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
     const char *device_extensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
@@ -1336,6 +1345,31 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = adapter->family, .queueCount = 1, .pQueuePriorities = &priority,
     };
+    VkPhysicalDeviceRobustness2FeaturesEXT enabled_robustness2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+    };
+    uint32_t device_extension_count = 0;
+#ifndef _WIN32
+    device_extension_count = sizeof device_extensions / sizeof device_extensions[0];
+#endif
+#if defined(__PROSPERO__)
+    bool have_robustness2 = false;
+    {
+        PFN_vkEnumerateDeviceExtensionProperties enumerate =
+            (PFN_vkEnumerateDeviceExtensionProperties)proc(adapter->instance, "vkEnumerateDeviceExtensionProperties");
+        uint32_t count = 0;
+        if (enumerate && enumerate(adapter->physical, NULL, &count, NULL) == VK_SUCCESS && count) {
+            VkExtensionProperties *list = calloc(count, sizeof *list);
+            if (list && enumerate(adapter->physical, NULL, &count, list) == VK_SUCCESS)
+                for (uint32_t i = 0; i < count; ++i)
+                    if (!strcmp(list[i].extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME))
+                        have_robustness2 = true;
+            free(list);
+        }
+    }
+    if (!have_robustness2)
+        --device_extension_count;
+#endif
     VkPhysicalDeviceVulkan13Features enabled_13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
     };
@@ -1348,8 +1382,14 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
     PFN_vkGetPhysicalDeviceFeatures2 features2 =
         (PFN_vkGetPhysicalDeviceFeatures2)proc(adapter->instance, "vkGetPhysicalDeviceFeatures2");
     if (features2) {
+        VkPhysicalDeviceRobustness2FeaturesEXT available_robustness2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+        };
         VkPhysicalDeviceVulkan13Features available_13 = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+#if defined(__PROSPERO__)
+            .pNext = have_robustness2 ? &available_robustness2 : NULL,
+#endif
         };
         VkPhysicalDeviceVulkan12Features available_12 = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &available_13,
@@ -1361,6 +1401,18 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &available_11,
         };
         features2(adapter->physical, &available);
+        /* Lossless frame generation (lsfg_glue.cpp): 16-bit floats and null descriptors only, no robust access */
+        enabled_12.shaderFloat16 = available_12.shaderFloat16;
+#if defined(__PROSPERO__)
+        if (have_robustness2 && available_robustness2.nullDescriptor) {
+            enabled_robustness2.nullDescriptor = VK_TRUE;
+            enabled_13.pNext = &enabled_robustness2;
+        }
+        pokopia_vk_lsfg_missing = !enabled_12.shaderFloat16 ? "shaderFloat16" :
+            !adapter->features.shaderStorageImageExtendedFormats ? "shaderStorageImageExtendedFormats" :
+            !adapter->features.shaderStorageImageWriteWithoutFormat ? "shaderStorageImageWriteWithoutFormat" :
+            !enabled_robustness2.nullDescriptor ? "nullDescriptor" : NULL;
+#endif
         enabled_13.dynamicRendering = available_13.dynamicRendering;
         enabled_13.synchronization2 = available_13.synchronization2;
         enabled_12.timelineSemaphore = available_12.timelineSemaphore;
@@ -1372,7 +1424,7 @@ bool pokopia_vk_open(PokopiaVkAdapter *adapter, FILE *log)
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
         .pEnabledFeatures = &adapter->features,
 #ifndef _WIN32
-        .enabledExtensionCount = sizeof device_extensions / sizeof device_extensions[0],
+        .enabledExtensionCount = device_extension_count,
         .ppEnabledExtensionNames = device_extensions,
 #endif
     };

@@ -5,6 +5,8 @@
 #include "ps_banner.h"
 #include "port_settings.h"
 #include "framegen_glue.h"
+#include "lsfg_glue.h"
+#include "port_settings.h"
 
 #include <math.h>
 #include <string.h>
@@ -136,10 +138,11 @@ void pokopia_live_present_close(PokopiaLivePresent *live)
     if (!live || !live->present)
         return;
     pokopia_live_present_splash_close(live);
-    if (live->fg_ctx || live->fg_tried) {
+    if (live->fg_ctx || live->fg_images_tried || live->lsfg_ctx) {
         const VkDevice device = live->present->device;
         vkQueueWaitIdle(live->present->queue);
         pokopia_fg_destroy(live->fg_ctx);
+        pokopia_lsfg_destroy(live->lsfg_ctx);
         for (int i = 0; i < 2; ++i) {
             if (live->fg_hist_views[i])
                 vkDestroyImageView(device, live->fg_hist_views[i], NULL);
@@ -1081,13 +1084,71 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
     return true;
 }
 
-/* 1.3.3: frame generation's images (the FSR output's format, UNORM views as fsr_images[1] has) and context,
- * made on first use; a failure leaves it off for the session. */
+bool pokopia_lsfg_missing;
+static bool fg_prepare_images(PokopiaLivePresent *live);
+
+/* 1.5.0: Lossless Scaling frame generation with the player's own Lossless.dll from the game's data folder: the one
+ * Lossless Scaling's "lsfg-vk" beta branch on Steam installs (3.2.2, with Vulkan shaders; 3.3's holds none). Made on
+ * first use, once. */
+static bool lsfg_prepare(PokopiaLivePresent *live)
+{
+    if (live->lsfg_tried)
+        return live->lsfg_ctx != NULL;
+    live->lsfg_tried = true;
+    PokopiaPresent *present = live->present;
+    FILE *log = fopen("/data/pokopia/ps5-framegen.txt", "a");
+    static const char *const paths[] = {"/data/pokopia/Lossless.dll"};
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0] && !live->lsfg_ctx; ++i) {
+        FILE *probe = fopen(paths[i], "rb");
+        if (!probe)
+            continue;
+        fclose(probe);
+        live->lsfg_ctx = pokopia_lsfg_create(present->device, live->physical, present->extent.width,
+                                             present->extent.height, live->fsr_out_format, paths[i], 1.0f, log);
+    }
+    if (!live->lsfg_ctx && log)
+        fprintf(log, "Lossless frame generation: no usable Lossless.dll in /data/pokopia\n");
+    if (log)
+        fclose(log);
+    pokopia_lsfg_missing = live->lsfg_ctx == NULL;
+    return live->lsfg_ctx != NULL;
+}
+
+/* 1.3.3: frame generation's images (the FSR output's format, UNORM views as fsr_images[1] has) and the chosen
+ * generator, made on first use; a failure leaves that generator off for the session. */
 static bool fg_prepare(PokopiaLivePresent *live)
 {
+    if (!live->fg_images_tried) {
+        live->fg_images_tried = true;
+        live->fg_images_ready = fg_prepare_images(live);
+    }
+    if (!live->fg_images_ready)
+        return false;
+    if (live->fg_kind == POKOPIA_FRAMEGEN_LOSSLESS) {
+        if (pokopia_lsfg_retry && !live->lsfg_ctx) { /* a Lossless.dll was just imported (Port settings) */
+            pokopia_lsfg_retry = false;
+            live->lsfg_tried = false;
+        }
+        return lsfg_prepare(live);
+    }
     if (live->fg_ready || live->fg_tried)
         return live->fg_ready;
     live->fg_tried = true;
+    PokopiaPresent *present = live->present;
+    FILE *log = fopen("/data/pokopia/ps5-framegen.txt", "a");
+    live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width, present->extent.height,
+                                     3, "/app0/framegen/network.fgw", log);
+    if (!live->fg_ctx)
+        live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width,
+                                         present->extent.height, 3, "/data/pokopia/framegen.fgw", log);
+    if (log)
+        fclose(log);
+    live->fg_ready = live->fg_ctx != NULL;
+    return live->fg_ready;
+}
+
+static bool fg_prepare_images(PokopiaLivePresent *live)
+{
     PokopiaPresent *present = live->present;
     const VkFormat format = live->fsr_out_format;
     const bool mutable_srgb = format != VK_FORMAT_R8G8B8A8_UNORM;
@@ -1105,18 +1166,7 @@ static bool fg_prepare(PokopiaLivePresent *live)
                   &live->fg_out, &live->fg_out_memory) != VK_SUCCESS)
         return false;
     live->fg_out_view = fsr_view(present->device, live->fg_out, VK_FORMAT_R8G8B8A8_UNORM);
-    if (!live->fg_out_view)
-        return false;
-    FILE *log = fopen("/data/pokopia/ps5-framegen.txt", "a");
-    live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width, present->extent.height,
-                                     3, "/app0/framegen/network.fgw", log);
-    if (!live->fg_ctx)
-        live->fg_ctx = pokopia_fg_create(present->device, live->physical, present->extent.width,
-                                         present->extent.height, 3, "/data/pokopia/framegen.fgw", log);
-    if (log)
-        fclose(log);
-    live->fg_ready = live->fg_ctx != NULL;
-    return live->fg_ready;
+    return live->fg_out_view != VK_NULL_HANDLE;
 }
 
 static void fg_layout(VkCommandBuffer command, PokopiaLivePresent *live, int i, VkImageLayout to,
@@ -1159,7 +1209,19 @@ static bool fg_record(PokopiaLivePresent *live, VkCommandBuffer command, VkImage
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
     barrier(command, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+    if (live->fg_kind == POKOPIA_FRAMEGEN_LOSSLESS) {
+        /* 1.5.0: Lossless keeps its own frame history; a break in the frames starts it again */
+        if (!live->fg_have_prev)
+            pokopia_lsfg_reset(live->lsfg_ctx);
+        live->fg_have_prev = true;
+        pokopia_gpu_passes_present(command, 4);
+        live->fg_shown = pokopia_lsfg_generate(live->lsfg_ctx, command, live->fsr_images[1]);
+        pokopia_gpu_passes_present(command, 2);
+        blit_whole(command, live->fg_shown ? live->fg_shown : live->fsr_images[1], target, present->extent);
+        return live->fg_shown != VK_NULL_HANDLE;
+    }
     const bool generate = live->fg_have_prev;
+    live->fg_shown = live->fg_out;
     if (generate) {
         fg_layout(command, live, cur, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_SHADER_READ_BIT);
         fg_layout(command, live, prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_SHADER_READ_BIT);
@@ -1286,6 +1348,10 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
     const VkImageLayout source = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     /* 1.3.3: frame generation keeps the upscaled frame and shows the generated one first. */
+    if (live->fg_kind != live->fg_kind_last) {
+        live->fg_kind_last = live->fg_kind;
+        live->fg_have_prev = false;
+    }
     const bool fg = use_fsr && live->fg_wanted && fg_prepare(live);
     if (!fg)
         live->fg_have_prev = false;
@@ -1344,7 +1410,7 @@ VkResult pokopia_live_present_frame(PokopiaLivePresent *live, const PokopiaLiveF
             const VkCommandBuffer repeat = live->active_command;
             barrier(repeat, extra.image, VK_IMAGE_LAYOUT_UNDEFINED, destination, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     0, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
-            blit_whole(repeat, live->fg_out, extra.image, present->extent);
+            blit_whole(repeat, live->fg_shown, extra.image, present->extent);
             record_panels(live, repeat, extra.image);
             barrier(repeat, extra.image, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);

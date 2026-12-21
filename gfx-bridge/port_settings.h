@@ -13,6 +13,8 @@ enum { POKOPIA_UPSCALER_FSR, POKOPIA_UPSCALER_BILINEAR };
 enum { POKOPIA_SHARPNESS_LEVELS = 5 };
 enum { POKOPIA_RUMBLE_HIGH, POKOPIA_RUMBLE_MEDIUM, POKOPIA_RUMBLE_LOW, POKOPIA_RUMBLE_LEVELS };
 
+enum { POKOPIA_FRAMEGEN_OFF, POKOPIA_FRAMEGEN_MIHAWK, POKOPIA_FRAMEGEN_LOSSLESS, POKOPIA_FRAMEGEN_KINDS };
+
 typedef struct {
     bool fps_counter;   /* FPS counter, top right */
     bool debug_info;    /* the developer box, top left */
@@ -27,8 +29,10 @@ typedef struct {
     bool anonymous_logs; /* send anonymous status, logs and thumbnails (gfx-bridge/telemetry.c); on by default */
     bool link_play;      /* Link Play over the internet through Recompia's public relay (gfx-bridge/linkplay.c); on
                           * by default (internet_link_play in the ini; Port settings > Link Play) */
-    bool frame_generation; /* 1.3.3: MihawkGen makes a frame between every two (gfx-bridge/live_present.c): 60 fps
-                            * shown as 120, 30 as 60; with FSR, on a display at least twice the cap. Off by default */
+    unsigned frame_generation; /* 1.3.3: a frame made between every two (gfx-bridge/live_present.c): 60 fps shown as
+                                * 120, 30 as 60; with FSR, on a display at least twice the cap. Off by default.
+                                * POKOPIA_FRAMEGEN_MIHAWK (1, the 1.3.3 "on") or, since 1.5.0, POKOPIA_FRAMEGEN_LOSSLESS:
+                                * Lossless Scaling's LSFG 3.1 with the player's own Lossless.dll (lsfg_glue.cpp) */
     unsigned speaker_volume; /* 1.3.12: Pokémon sounds (their cry when you talk to them, the "talk to" chime, the call
                               * for attention) on the DualSense speaker instead of the TV: 0 off, 25, 50, 75 or 100
                               * (percent; default 100) */
@@ -36,6 +40,8 @@ typedef struct {
 } PokopiaSettings;
 
 extern PokopiaSettings pokopia_settings;
+/* Set while Lossless frame generation is chosen but could not start (no usable Lossless.dll; gfx-bridge/live_present.c). */
+extern bool pokopia_lsfg_missing;
 /* The render height this run actually uses (set at boot). */
 extern unsigned pokopia_render_height_running;
 bool pokopia_settings_render_height_valid(unsigned height);

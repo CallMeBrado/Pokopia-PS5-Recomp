@@ -3,6 +3,7 @@
 #include "osk_font.h"
 #include "telemetry.h"
 #include "dlc.h"
+#include "lsfg_glue.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -450,9 +451,39 @@ void pokopia_osk_draw(const PokopiaOsk *osk, uint8_t *pixels, unsigned width, un
 
 /* ------------------------------------------------------------ R92: port menu */
 
+/* L1 and R1 as Switch bits (horizon/hid_ps4.c: L and R) */
+enum { MENU_PAD_L1 = 1u << 6, MENU_PAD_R1 = 1u << 7 };
+
+/* 1.5.0: each tab's rows, in order, ending with Close (on every tab). */
+static const char *const menu_tab_names[POKOPIA_MENU_TABS] = {"Graphics", "Controls", "System", "Game"};
+static const unsigned char menu_tab_rows[POKOPIA_MENU_TABS][8] = {
+    {POKOPIA_MENU_CAP, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_FRAMEGEN,
+     POKOPIA_MENU_LOSSLESS, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_RUMBLE, POKOPIA_MENU_SPEAKER, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
+};
+
+static unsigned menu_tab_count(unsigned tab)
+{
+    unsigned n = 0;
+    while (menu_tab_rows[tab][n] != POKOPIA_MENU_CLOSE)
+        ++n;
+    return n + 1;
+}
+
+static unsigned menu_tab_index(const PokopiaMenu *menu)
+{
+    const unsigned count = menu_tab_count(menu->tab);
+    for (unsigned i = 0; i < count; ++i)
+        if (menu_tab_rows[menu->tab][i] == menu->row)
+            return i;
+    return 0;
+}
+
 void pokopia_menu_init(PokopiaMenu *menu, const PokopiaSettings *settings)
 {
-    *menu = (PokopiaMenu){.values = *settings};
+    *menu = (PokopiaMenu){.values = *settings, .row = menu_tab_rows[0][0]};
 }
 
 /* Moves a value by step (-1/+1); toggles flip either way. */
@@ -530,7 +561,8 @@ static void menu_change(PokopiaMenu *menu, int step)
         v->link_play = !v->link_play;
         break;
     case POKOPIA_MENU_FRAMEGEN:
-        v->frame_generation = !v->frame_generation;
+        v->frame_generation = (v->frame_generation + (step < 0 ? POKOPIA_FRAMEGEN_KINDS - 1 : 1)) %
+                              POKOPIA_FRAMEGEN_KINDS;
         break;
     case POKOPIA_MENU_DLC: /* A or Right: install the .nsp files in the DLC folder */
         if (step > 0) {
@@ -556,6 +588,18 @@ static void menu_change(PokopiaMenu *menu, int step)
                      "Pokopia restarts to the setup screen, where you can send newer game files (2.0.1 or 3.0.0). "
                      "Save in the game first: unsaved progress is lost. %s restarts, any other button cancels.",
                      ps ? (cross ? "Cross" : "Circle") : "A");
+        }
+        break;
+    case POKOPIA_MENU_LOSSLESS: /* A or Right: import Lossless.dll from a USB drive or /data */
+        if (step > 0) {
+            char message[260];
+            const int imported = pokopia_lsfg_import(message, sizeof message);
+            menu->notice = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "%s",
+                     imported > 0 ? "Lossless Scaling file imported" : "Lossless Scaling file");
+            snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
+            if (imported > 0)
+                pokopia_lsfg_missing = false;
         }
         break;
     case POKOPIA_MENU_UPDATES:
@@ -722,6 +766,13 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
     }
     if (pressed & (POKOPIA_OSK_B | POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
         return POKOPIA_MENU_CLOSED;
+    /* 1.5.0: L1/R1 switch tabs, starting at the new tab's first row */
+    if (pressed & (MENU_PAD_L1 | MENU_PAD_R1)) {
+        menu->tab = (menu->tab + ((pressed & MENU_PAD_R1) ? 1u : POKOPIA_MENU_TABS - 1u)) % POKOPIA_MENU_TABS;
+        menu->row = menu_tab_rows[menu->tab][0];
+        *changed = true;
+        return POKOPIA_MENU_OPEN;
+    }
     int dx = 0, dy = 0;
     if ((buttons & POKOPIA_OSK_LEFT) || lx < -16000)
         dx = -1;
@@ -735,7 +786,10 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
         const bool fresh = dx != menu->held_dx || dy != menu->held_dy;
         if (fresh || now_ms >= menu->next_repeat_ms) {
             if (dy)
-                menu->row = (menu->row + POKOPIA_MENU_ROWS + (unsigned)(dy + POKOPIA_MENU_ROWS)) % POKOPIA_MENU_ROWS;
+            {
+                const unsigned count = menu_tab_count(menu->tab);
+                menu->row = menu_tab_rows[menu->tab][(menu_tab_index(menu) + count + (unsigned)(dy + (int)count)) % count];
+            }
             else if (menu->row != POKOPIA_MENU_CLOSE &&
                      !(menu->row == POKOPIA_MENU_SHARPNESS &&
                        ((dx > 0 && menu->values.sharpness + 1 >= POKOPIA_SHARPNESS_LEVELS) ||
@@ -794,7 +848,11 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
     case POKOPIA_MENU_LINKPLAY:
         return v->link_play ? "Internet" : "Off";
     case POKOPIA_MENU_FRAMEGEN:
-        return v->frame_generation ? "On" : "Off";
+        if (v->frame_generation == POKOPIA_FRAMEGEN_LOSSLESS)
+            return pokopia_lsfg_missing ? "Lossless: no file" : "Lossless";
+        return v->frame_generation ? "MihawkGen" : "Off";
+    case POKOPIA_MENU_LOSSLESS:
+        return pokopia_lsfg_installed() ? "Installed" : "Import";
     case POKOPIA_MENU_DLC:
         if (!pokopia_dlc_count())
             return "Install";
@@ -935,18 +993,41 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Controller speaker", "Vibration",
         "Frame rate cap", "Frame generation",
         "Upscaler",
-        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates", "Close",
+        "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates",
+        "Lossless Scaling file", "Close",
     };
-    /* seventeen rows (Game files), each a little shorter than the sixteen before, so the panel still fits */
-    const int row_h = (int)(90 * s), gap = (int)(10 * s), x = (int)(60 * s), w = (int)width - 2 * x;
-    int y = border + head + (int)(40 * s);
+    const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);
-    for (unsigned row = 0; row < POKOPIA_MENU_ROWS; ++row) {
+    /* 1.5.0: the tab strip, with L1 and R1 at its ends */
+    {
+        const Color tab_bg = {228, 231, 238}, tab_on = {48, 112, 232};
+        const int ty = border + head + (int)(30 * s), th = (int)(84 * s), key_w = (int)(90 * s);
+        const int tw = (w - 2 * key_w - (int)(40 * s)) / POKOPIA_MENU_TABS;
+        int tx = x;
+        round_rect(&c, tx, ty + (int)(14 * s), key_w, th - (int)(28 * s), (int)(12 * s), (Color){60, 62, 72});
+        draw_text(&c, tx + (key_w - text_width("L1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), "L1", 0.55f * s,
+                  white);
+        tx += key_w + (int)(20 * s);
+        for (unsigned t = 0; t < POKOPIA_MENU_TABS; ++t, tx += tw) {
+            const bool on = t == menu->tab;
+            round_rect(&c, tx + (int)(6 * s), ty, tw - (int)(12 * s), th, (int)(14 * s), on ? tab_on : tab_bg);
+            draw_text(&c, tx + (tw - text_width(menu_tab_names[t], 0.62f * s)) / 2, ty + th / 2 + (int)(20 * s),
+                      menu_tab_names[t], 0.62f * s, on ? white : ink);
+        }
+        tx += (int)(20 * s);
+        round_rect(&c, tx, ty + (int)(14 * s), key_w, th - (int)(28 * s), (int)(12 * s), (Color){60, 62, 72});
+        draw_text(&c, tx + (key_w - text_width("R1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), "R1", 0.55f * s,
+                  white);
+    }
+    int y = border + head + (int)(150 * s);
+    const unsigned tab_rows = menu_tab_count(menu->tab);
+    for (unsigned at = 0; at < tab_rows; ++at) {
+        const unsigned row = menu_tab_rows[menu->tab][at];
         const bool selected = row == menu->row;
         const bool closing = row == POKOPIA_MENU_CLOSE;
         const bool inactive = row == POKOPIA_MENU_SHARPNESS && menu->values.upscaler != POKOPIA_UPSCALER_FSR;
-        if (closing)
-            y += (int)(16 * s);
+        if (closing) /* Close sits at the bottom of every tab */
+            y = (int)height - border - (int)(130 * s) - row_h - (int)(16 * s);
         if (selected)
             round_rect(&c, x - (int)(8 * s), y - (int)(8 * s), w + (int)(16 * s), row_h + (int)(16 * s),
                        radius + (int)(8 * s), select);
@@ -970,7 +1051,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, vx + (vw - text_width(value, 0.65f * s)) / 2, vy + vh / 2 + (int)(20 * s), value, 0.65f * s,
                   value_ink);
         if (selected) {
-            if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC && row != POKOPIA_MENU_GAMEFILES) /* these only open or run */
+            if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC && row != POKOPIA_MENU_GAMEFILES &&
+                row != POKOPIA_MENU_LOSSLESS) /* these only open or run */
                 draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
             draw_text(&c, vx + vw - (int)(18 * s) - text_width(">", 0.65f * s), vy + vh / 2 + (int)(20 * s), ">",
                       0.65f * s, value_ink);
@@ -990,7 +1072,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     lx += 2 * icon_r + (int)(14 * s);
     draw_text(&c, lx, legend_y + (int)(18 * s), "Close", 0.55f * s, ink);
     lx += text_width("Close", 0.55f * s) + (int)(60 * s);
-    draw_text(&c, lx, legend_y + (int)(18 * s), "Left/Right  Change    Up/Down  Select", 0.55f * s, ink);
+    draw_text(&c, lx, legend_y + (int)(18 * s), "Left/Right  Change    Up/Down  Select    L1/R1  Tabs", 0.55f * s,
+              ink);
 
     if (menu->notice) {
         /* Pop-up over the middle of the panel. */
