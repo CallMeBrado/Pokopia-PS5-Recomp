@@ -6,6 +6,8 @@
 #include "port_settings.h"
 #include "framegen_glue.h"
 #include "lsfg_glue.h"
+#include "mods.h"
+#include "mods_draw.h"
 #include "port_settings.h"
 
 #include <math.h>
@@ -911,6 +913,130 @@ static VkImageView fsr_input(PokopiaLivePresent *live, const PokopiaLiveFrame *f
     return view;
 }
 
+/* 1.5.0: the mods' layers (one per present slot) and the pipeline that blends them in (mods_overlay.comp). */
+static bool mods_build(PokopiaLivePresent *live)
+{
+    live->mods_tried = true;
+    VkDevice device = live->present->device;
+    const VkDeviceSize bytes = (VkDeviceSize)POKOPIA_MODS_LAYER_WIDTH * POKOPIA_MODS_LAYER_HEIGHT * 4;
+    for (int i = 0; i < 3; ++i) {
+        void *pixels = NULL;
+        if (open_panel(live, bytes, &live->mods_buffers[i], &live->mods_memory[i], &pixels, &live->mods_coherent[i]) !=
+            VK_SUCCESS)
+            return false;
+        live->mods_layers[i] = pixels;
+        memset(pixels, 0, (size_t)bytes);
+    }
+    const VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    const VkDescriptorSetLayoutCreateInfo set_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings,
+    };
+    if (vkCreateDescriptorSetLayout(device, &set_info, NULL, &live->mods_set_layout) != VK_SUCCESS)
+        return false;
+    const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+    const VkPipelineLayoutCreateInfo layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+        .pSetLayouts = &live->mods_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &range,
+    };
+    if (vkCreatePipelineLayout(device, &layout_info, NULL, &live->mods_layout) != VK_SUCCESS)
+        return false;
+    const VkShaderModuleCreateInfo module_info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof fsr_mods_spv, .pCode = fsr_mods_spv,
+    };
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &module_info, NULL, &module) != VK_SUCCESS)
+        return false;
+    const VkComputePipelineCreateInfo pipeline_info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"},
+        .layout = live->mods_layout,
+    };
+    const VkResult made = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &live->mods_pipeline);
+    vkDestroyShaderModule(device, module, NULL);
+    if (made != VK_SUCCESS)
+        return false;
+    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
+    const VkDescriptorPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 3, .poolSizeCount = 2, .pPoolSizes = sizes,
+    };
+    if (vkCreateDescriptorPool(device, &pool_info, NULL, &live->mods_pool) != VK_SUCCESS)
+        return false;
+    const VkDescriptorSetLayout layouts[3] = {live->mods_set_layout, live->mods_set_layout, live->mods_set_layout};
+    const VkDescriptorSetAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = live->mods_pool,
+        .descriptorSetCount = 3, .pSetLayouts = layouts,
+    };
+    if (vkAllocateDescriptorSets(device, &allocate, live->mods_sets) != VK_SUCCESS)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        const VkDescriptorImageInfo image = {VK_NULL_HANDLE, live->fsr_storage_views[1], VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorBufferInfo buffer = {live->mods_buffers[i], 0, bytes};
+        const VkWriteDescriptorSet writes[] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, live->mods_sets[i], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+             &image, NULL, NULL},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, live->mods_sets[i], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+             NULL, &buffer, NULL},
+        };
+        vkUpdateDescriptorSets(device, 2, writes, 0, NULL);
+    }
+    live->mods_ready = true;
+    return true;
+}
+
+/* 1.5.0: the mods' colour matrix and shapes into the FSR output (fsr_images[1], GENERAL, just written by compute). */
+static void mods_record(PokopiaLivePresent *live, VkCommandBuffer command, unsigned slot)
+{
+    if (!pokopia_mods_active)
+        return;
+    if (!live->mods_tried && !mods_build(live))
+        return;
+    if (!live->mods_ready)
+        return;
+    PokopiaPresent *present = live->present;
+    struct {
+        uint32_t size[2], origin[2], extent[2], flags, pad;
+        float m[12];
+    } params = {{present->extent.width, present->extent.height}, {0, 0}, {0, 0}, 0, 0, {0}};
+    if (pokopia_mods_color_matrix(params.m))
+        params.flags |= 1;
+    uint32_t rect[4];
+    pokopia_mods_draw_take(live->mods_layers[slot], slot, 3, rect);
+    if (rect[2] > rect[0] && rect[3] > rect[1]) {
+        params.flags |= 2;
+        if (!live->mods_coherent[slot]) {
+            const VkMappedMemoryRange range = {
+                .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = live->mods_memory[slot], .size = VK_WHOLE_SIZE,
+            };
+            vkFlushMappedMemoryRanges(present->device, 1, &range);
+        }
+    }
+    if (!params.flags)
+        return;
+    if (params.flags & 1) { /* the whole picture */
+        params.extent[0] = present->extent.width;
+        params.extent[1] = present->extent.height;
+    } else { /* only where the layer holds something, scaled to the picture */
+        params.origin[0] = rect[0] * present->extent.width / POKOPIA_MODS_LAYER_WIDTH;
+        params.origin[1] = rect[1] * present->extent.height / POKOPIA_MODS_LAYER_HEIGHT;
+        params.extent[0] = (rect[2] * present->extent.width + POKOPIA_MODS_LAYER_WIDTH - 1) / POKOPIA_MODS_LAYER_WIDTH -
+                           params.origin[0];
+        params.extent[1] = (rect[3] * present->extent.height + POKOPIA_MODS_LAYER_HEIGHT - 1) /
+                           POKOPIA_MODS_LAYER_HEIGHT - params.origin[1];
+    }
+    const VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    barrier(command, live->fsr_images[1], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, compute,
+            VK_ACCESS_SHADER_WRITE_BIT, compute, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, live->mods_pipeline);
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, live->mods_layout, 0, 1, &live->mods_sets[slot], 0,
+                            NULL);
+    vkCmdPushConstants(command, live->mods_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
+    vkCmdDispatch(command, (params.extent[0] + 15) / 16, (params.extent[1] + 15) / 16, 1);
+}
+
 /* R96: the banner's buffer (white, black and shadow coverage packed per pixel)
  * and its compute pipeline, writing the FSR output image in place. */
 static bool banner_build(PokopiaLivePresent *live)
@@ -1067,6 +1193,7 @@ static bool fsr_record(PokopiaLivePresent *live, VkCommandBuffer command, const 
         vkCmdPushConstants(command, live->banner_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
         vkCmdDispatch(command, (PS_BANNER_WIDTH + 15) / 16, (PS_BANNER_HEIGHT + 15) / 16, 1);
     }
+    mods_record(live, command, slot); /* 1.5.0: what mods draw, and their colour matrix */
     barrier(command, live->fsr_images[1], general, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, compute,
             VK_ACCESS_SHADER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT);
     if (!target)

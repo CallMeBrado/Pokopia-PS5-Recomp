@@ -5,6 +5,7 @@
 #include <orbis/UserService.h>
 
 #include <cstdio>
+#include <cstring>
 
 namespace ps4_pcm_native {
 
@@ -12,6 +13,7 @@ namespace ps4_pcm_native {
  * pokopia_padspk_pull, filled on the sound engine's render thread. The port opens the first time there is
  * something to play and then plays every block (silence between sounds) so the speaker stays in step. */
 extern "C" int pokopia_padspk_pull(int16_t *out, uint32_t frames);
+extern "C" void pokopia_mods_audio_mix(int16_t *out, uint32_t frames); /* 1.5.0: mods' sound (gfx-bridge/mods_audio.c) */
 
 static int32_t pad_port;
 static int32_t main_port;
@@ -73,6 +75,12 @@ int32_t Submit(int32_t port, const int16_t *samples) {
                 pad_log("output PADSPK", 0, result);
             }
         }
+    }
+    if (port == main_port && samples) { /* 1.5.0: mods' sound added to the game's (nothing to do while there is none) */
+        static int16_t mixed[BlockFrames * 2];
+        std::memcpy(mixed, samples, sizeof mixed);
+        pokopia_mods_audio_mix(mixed, BlockFrames);
+        return sceAudioOutOutput(port, mixed);
     }
     return sceAudioOutOutput(port, samples);
 }

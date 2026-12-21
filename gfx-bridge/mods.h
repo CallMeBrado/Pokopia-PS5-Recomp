@@ -15,6 +15,8 @@ typedef struct Ctx Ctx;
 
 #define POKOPIA_MODS_DIR "/data/pokopia/mods"
 
+/* True while a mod hides the game's 2D (Modtopia's ui_visible; loader_native.c leaves those draws out). */
+extern volatile bool pokopia_mods_ui_hidden;
 /* True while mods run (set by pokopia_mods_start); everything below is cheap and does nothing while false. */
 extern volatile bool pokopia_mods_active;
 
@@ -33,6 +35,15 @@ void pokopia_mods_note_thread(Ctx *context);
 void pokopia_mods_frame(void);
 /* The player's input on its way to the game: kept for pad_read, then the mods' blocks and added input applied. */
 void pokopia_mods_pad(HznHidPad *pad);
+
+/* Questions mods ask (yes / no): loader_native.c shows one when the player is free and passes the answer. */
+bool pokopia_mods_question_take(char *title, size_t title_room, char *message, size_t message_room);
+void pokopia_mods_question_answer(int yes);
+/* A mod asked for the game to end (and the player agreed, when asked): the present loop ends it. */
+bool pokopia_mods_quit_requested(void);
+/* loader_native.c: the on-screen keyboard for a mod's question, from any thread but the game's; blocks until closed.
+ * True with the text when the player confirmed. */
+bool pokopia_mods_keyboard(const char *title, const char *initial, unsigned max_length, char *out, size_t room);
 
 /* Port settings > Game > Mods: copies .pkmod files from a USB drive (the top or a Pokopia or Pokopia/mods folder) into
  * POKOPIA_MODS_DIR, checking each is a mod for this port. Returns how many were imported (0: none found, -1: none usable);

@@ -96,6 +96,9 @@ void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsi
  * and "Don't send" (choice 1, the one selected first). cross: Cross is the confirm button. */
 void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8_t *pixels, unsigned width,
                               unsigned height, bool bgra);
+/* 1.5.0: the same dialog for any yes/no question (a mod's, Modtopia's ask): choice 0 is `yes`, 1 is `no`. */
+void pokopia_question_draw(const char *title, const char *message, const char *yes, const char *no, int choice,
+                           bool cross, uint8_t *pixels, unsigned width, unsigned height, bool bgra);
 
 /* The first-launch setup screen (gfx-bridge/setup_screen.c), drawn full screen. */
 typedef struct {

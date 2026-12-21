@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -35,147 +36,33 @@ int32_t sceKernelMprotect(const void *address, size_t length, int protection);
 int64_t sceKernelGetDirectMemorySize(void);
 
 enum { PROT_CPU_READ = 0x01, PROT_CPU_WRITE = 0x02, PROT_CPU_EXEC = 0x04, DIRECT_TYPE_CPU = 12 };
-enum { RELOC_NONE = 0, RELOC_64 = 1, RELOC_GLOB_DAT = 6, RELOC_JUMP_SLOT = 7, RELOC_RELATIVE = 8 };
+enum {
+    RELOC_NONE = 0, RELOC_64 = 1, RELOC_GLOB_DAT = 6, RELOC_JUMP_SLOT = 7, RELOC_RELATIVE = 8,
+    RELOC_DTPMOD64 = 16, RELOC_DTPOFF64 = 17, RELOC_TPOFF64 = 18,
+};
 #define PAGE ((uint64_t)0x4000)
 #define DIRECT_ALIGN ((uint64_t)0x10000)
 #define GUEST_LIMIT ((uintptr_t)1 << 39)       /* the guest's address space is mapped 1:1 below this */
 #define MOD_LOAD_HINT ((uintptr_t)0xa000000000) /* above the guest range and the game module (0x9000000000) */
 #define MAX_PAGES 4096                          /* 64 MB of library */
 
-/* --- what a mod's library may import ------------------------------------------------------------------------------ */
+/* --- thread-local storage ---------------------------------------------------------------------------------------------
+ * General-dynamic TLS, as a shared library uses it: each library with a PT_TLS has a number (its GOT's DTPMOD64 slots
+ * hold it) and each thread gets its own copy of the template on first use, found through a pthread key. */
+enum { TLS_MODULES = 64 };
+typedef struct ModLib ModLib;
+static ModLib *tls_libs[TLS_MODULES + 1];
+static pthread_key_t tls_keys[TLS_MODULES + 1];
+static unsigned tls_count;
 
-/* Linux clock ids -> this system's */
-static int linux_clock_gettime(int clock, struct timespec *out)
-{
-    clockid_t id;
-    switch (clock) {
-    case 0: /* REALTIME */
-    case 5: /* REALTIME_COARSE */
-        id = CLOCK_REALTIME;
-        break;
-    default: /* MONOTONIC, MONOTONIC_RAW, MONOTONIC_COARSE, BOOTTIME and the CPU-time clocks */
-        id = CLOCK_MONOTONIC;
-        break;
-    }
-    return clock_gettime(id, out);
-}
+typedef struct {
+    uint64_t module, offset;
+} TlsIndex;
 
-static uintptr_t mod_stack_guard = 0x2f8d3a61c5e94b07u;
-static void mod_stack_chk_fail(void) { abort(); }
+void *pokopia_mod_tls_get_addr(const TlsIndex *index);
 
-/* glibc's names for the same things: errno through a function, stdio's streams as data, and the C99/C23 and fortified
- * (_FORTIFY_SOURCE) entry points a Linux build calls instead of the plain ones */
-static int *linux_errno_location(void) { return &errno; }
-static FILE *linux_stdin, *linux_stdout, *linux_stderr; /* set when a library is loaded */
-static int linux_snprintf_chk(char *s, size_t n, int flag, size_t slen, const char *format, ...)
-{
-    (void)flag;
-    (void)slen;
-    va_list args;
-    va_start(args, format);
-    const int r = vsnprintf(s, n, format, args);
-    va_end(args);
-    return r;
-}
-static int linux_vsnprintf_chk(char *s, size_t n, int flag, size_t slen, const char *format, va_list args)
-{
-    (void)flag;
-    (void)slen;
-    return vsnprintf(s, n, format, args);
-}
-static int linux_sprintf_chk(char *s, int flag, size_t slen, const char *format, ...)
-{
-    (void)flag;
-    va_list args;
-    va_start(args, format);
-    const int r = vsnprintf(s, slen, format, args);
-    va_end(args);
-    return r;
-}
-static int linux_fprintf_chk(FILE *f, int flag, const char *format, ...)
-{
-    (void)flag;
-    va_list args;
-    va_start(args, format);
-    const int r = vfprintf(f, format, args);
-    va_end(args);
-    return r;
-}
-static int linux_printf_chk(int flag, const char *format, ...)
-{
-    (void)flag;
-    va_list args;
-    va_start(args, format);
-    const int r = vprintf(format, args);
-    va_end(args);
-    return r;
-}
-static void *linux_memcpy_chk(void *d, const void *s, size_t n, size_t dn) { (void)dn; return memcpy(d, s, n); }
-static void *linux_memmove_chk(void *d, const void *s, size_t n, size_t dn) { (void)dn; return memmove(d, s, n); }
-static void *linux_memset_chk(void *d, int c, size_t n, size_t dn) { (void)dn; return memset(d, c, n); }
-static char *linux_strcpy_chk(char *d, const char *s, size_t dn) { (void)dn; return strcpy(d, s); }
-static char *linux_strncpy_chk(char *d, const char *s, size_t n, size_t dn) { (void)dn; return strncpy(d, s, n); }
-static char *linux_strcat_chk(char *d, const char *s, size_t dn) { (void)dn; return strcat(d, s); }
-static void linux_chk_fail(void) { abort(); }
-static char *linux_getenv(const char *name) { (void)name; return NULL; } /* mods see no environment */
-
-static const struct {
-    const char *name;
-    void *address;
-} mod_imports[] = {
-    {"clock_gettime", (void *)linux_clock_gettime},
-    {"memset", (void *)memset}, {"memcpy", (void *)memcpy}, {"memmove", (void *)memmove}, {"memcmp", (void *)memcmp},
-    {"memchr", (void *)memchr}, {"strlen", (void *)strlen}, {"strnlen", (void *)strnlen}, {"strcmp", (void *)strcmp},
-    {"strncmp", (void *)strncmp}, {"strchr", (void *)strchr}, {"strrchr", (void *)strrchr}, {"strstr", (void *)strstr},
-    {"strcpy", (void *)strcpy}, {"strncpy", (void *)strncpy}, {"strcat", (void *)strcat}, {"strncat", (void *)strncat},
-    {"strtol", (void *)strtol}, {"strtoul", (void *)strtoul}, {"strtoll", (void *)strtoll},
-    {"strtoull", (void *)strtoull}, {"strtod", (void *)strtod}, {"strtof", (void *)strtof}, {"atoi", (void *)atoi},
-    {"snprintf", (void *)snprintf}, {"vsnprintf", (void *)vsnprintf}, {"sprintf", (void *)sprintf},
-    {"vsprintf", (void *)vsprintf},
-    {"malloc", (void *)malloc}, {"calloc", (void *)calloc}, {"realloc", (void *)realloc}, {"free", (void *)free},
-    {"qsort", (void *)qsort}, {"abs", (void *)abs}, {"labs", (void *)labs},
-    {"sin", (void *)sin}, {"cos", (void *)cos}, {"tan", (void *)tan}, {"asin", (void *)asin}, {"acos", (void *)acos},
-    {"atan", (void *)atan}, {"atan2", (void *)atan2}, {"sqrt", (void *)sqrt}, {"pow", (void *)pow}, {"exp", (void *)exp},
-    {"log", (void *)log}, {"fmod", (void *)fmod}, {"floor", (void *)floor}, {"ceil", (void *)ceil},
-    {"round", (void *)round}, {"fabs", (void *)fabs}, {"sinf", (void *)sinf}, {"cosf", (void *)cosf},
-    {"tanf", (void *)tanf}, {"atan2f", (void *)atan2f}, {"sqrtf", (void *)sqrtf}, {"powf", (void *)powf},
-    {"fmodf", (void *)fmodf}, {"floorf", (void *)floorf}, {"ceilf", (void *)ceilf}, {"roundf", (void *)roundf},
-    {"fabsf", (void *)fabsf}, {"expf", (void *)expf}, {"logf", (void *)logf},
-    {"__stack_chk_fail", (void *)mod_stack_chk_fail}, {"__stack_chk_guard", (void *)&mod_stack_guard},
-    {"lround", (void *)lround}, {"llround", (void *)llround}, {"lroundf", (void *)lroundf}, {"trunc", (void *)trunc},
-    {"truncf", (void *)truncf}, {"hypot", (void *)hypot}, {"hypotf", (void *)hypotf}, {"fmin", (void *)fmin},
-    {"fmax", (void *)fmax}, {"fminf", (void *)fminf}, {"fmaxf", (void *)fmaxf}, {"asinf", (void *)asinf},
-    {"acosf", (void *)acosf}, {"atanf", (void *)atanf}, {"log10", (void *)log10}, {"log2", (void *)log2},
-    {"exp2", (void *)exp2}, {"ldexp", (void *)ldexp}, {"frexp", (void *)frexp}, {"modf", (void *)modf},
-    {"strdup", (void *)strdup}, {"strndup", (void *)strndup}, {"strtok", (void *)strtok}, {"strtok_r", (void *)strtok_r},
-    {"strspn", (void *)strspn}, {"strcspn", (void *)strcspn}, {"strpbrk", (void *)strpbrk},
-    {"strcasecmp", (void *)strcasecmp}, {"strncasecmp", (void *)strncasecmp}, {"bsearch", (void *)bsearch},
-    {"rand", (void *)rand}, {"srand", (void *)srand}, {"atol", (void *)atol}, {"atof", (void *)atof},
-    {"toupper", (void *)toupper}, {"tolower", (void *)tolower}, {"isalpha", (void *)isalpha},
-    {"isdigit", (void *)isdigit}, {"isalnum", (void *)isalnum}, {"isspace", (void *)isspace},
-    {"isupper", (void *)isupper}, {"islower", (void *)islower}, {"isxdigit", (void *)isxdigit},
-    {"isprint", (void *)isprint}, {"ispunct", (void *)ispunct},
-    {"sscanf", (void *)sscanf}, {"vsscanf", (void *)vsscanf}, {"__isoc99_sscanf", (void *)sscanf},
-    {"__isoc99_vsscanf", (void *)vsscanf}, {"__isoc23_sscanf", (void *)sscanf}, {"__isoc23_strtol", (void *)strtol},
-    {"__isoc23_strtoul", (void *)strtoul}, {"__isoc23_strtoll", (void *)strtoll},
-    {"__isoc23_strtoull", (void *)strtoull},
-    {"fopen", (void *)fopen}, {"fclose", (void *)fclose}, {"fread", (void *)fread}, {"fwrite", (void *)fwrite},
-    {"fgets", (void *)fgets}, {"fputs", (void *)fputs}, {"fputc", (void *)fputc}, {"fgetc", (void *)fgetc},
-    {"fseek", (void *)fseek}, {"ftell", (void *)ftell}, {"fflush", (void *)fflush}, {"fprintf", (void *)fprintf},
-    {"vfprintf", (void *)vfprintf}, {"printf", (void *)printf}, {"vprintf", (void *)vprintf}, {"puts", (void *)puts},
-    {"putchar", (void *)putchar}, {"remove", (void *)remove}, {"rename", (void *)rename},
-    {"time", (void *)time}, {"localtime", (void *)localtime}, {"localtime_r", (void *)localtime_r},
-    {"gmtime", (void *)gmtime}, {"gmtime_r", (void *)gmtime_r}, {"mktime", (void *)mktime},
-    {"strftime", (void *)strftime}, {"difftime", (void *)difftime},
-    {"getenv", (void *)linux_getenv}, {"__errno_location", (void *)linux_errno_location},
-    {"stdin", (void *)&linux_stdin}, {"stdout", (void *)&linux_stdout}, {"stderr", (void *)&linux_stderr},
-    {"__snprintf_chk", (void *)linux_snprintf_chk}, {"__vsnprintf_chk", (void *)linux_vsnprintf_chk},
-    {"__sprintf_chk", (void *)linux_sprintf_chk}, {"__fprintf_chk", (void *)linux_fprintf_chk},
-    {"__printf_chk", (void *)linux_printf_chk}, {"__memcpy_chk", (void *)linux_memcpy_chk},
-    {"__memmove_chk", (void *)linux_memmove_chk}, {"__memset_chk", (void *)linux_memset_chk},
-    {"__strcpy_chk", (void *)linux_strcpy_chk}, {"__strncpy_chk", (void *)linux_strncpy_chk},
-    {"__strcat_chk", (void *)linux_strcat_chk}, {"__chk_fail", (void *)linux_chk_fail},
-};
+/* What a mod's library may import: gfx-bridge/mod_libc.c (NULL: not offered). */
+void *pokopia_mod_libc(const char *name);
 
 void pokopia_mods_trace(const char *format, ...);
 
@@ -190,6 +77,9 @@ typedef struct ModLib {
     size_t symbol_count;
     /* Data moved up a page (see shift_data): link-time addresses from moved_from on are shift bytes higher here */
     uint64_t moved_from, shift;
+    /* Thread-local storage (PT_TLS): the template, and this library's number for __tls_get_addr */
+    uint64_t tls_image, tls_file, tls_size, tls_align;
+    unsigned tls_module;
 } ModLib;
 
 /* A link-time address in the library as loaded (after shift_data). */
@@ -243,8 +133,12 @@ static bool read_headers(Loader *l)
     uint64_t span = 0;
     for (unsigned i = 0; i < l->header.e_phnum; ++i) {
         const Elf64_Phdr *p = &l->phdrs[i];
-        if (p->p_type == PT_TLS)
-            return fail(l, "the library uses thread-local storage, which mods cannot here");
+        if (p->p_type == PT_TLS) {
+            l->lib->tls_image = p->p_vaddr;
+            l->lib->tls_file = p->p_filesz;
+            l->lib->tls_size = p->p_memsz;
+            l->lib->tls_align = p->p_align ? p->p_align : 16;
+        }
         if (p->p_type == PT_LOAD) {
             if (p->p_filesz > p->p_memsz)
                 return fail(l, "bad PT_LOAD %u", i);
@@ -588,11 +482,11 @@ static bool symbol_address(Loader *l, uint32_t index, uint64_t *address)
         return true;
     }
     const char *name = m->strings + s->st_name;
-    for (size_t i = 0; i < sizeof mod_imports / sizeof mod_imports[0]; ++i)
-        if (!strcmp(mod_imports[i].name, name)) {
-            *address = (uint64_t)(uintptr_t)mod_imports[i].address;
-            return true;
-        }
+    void *import = pokopia_mod_libc(name);
+    if (import) {
+        *address = (uint64_t)(uintptr_t)import;
+        return true;
+    }
     if (ELF64_ST_BIND(s->st_info) == STB_WEAK) { /* an optional import (__cxa_finalize, ...): absent */
         *address = 0;
         return true;
@@ -627,6 +521,16 @@ static bool relocate(Loader *l, const Elf64_Rela *table, size_t size)
                 return false;
             *where = symbol;
             break;
+        case RELOC_DTPMOD64:
+            if (!m->tls_module)
+                return fail(l, "a thread-local relocation without thread-local storage");
+            *where = m->tls_module;
+            break;
+        case RELOC_DTPOFF64: /* the offset in the library's own block: the symbol's value there, plus the addend */
+            *where = (ELF64_R_SYM(r->r_info) ? m->symbols[ELF64_R_SYM(r->r_info)].st_value : 0) + (uint64_t)r->r_addend;
+            break;
+        case RELOC_TPOFF64:
+            return fail(l, "the library uses initial-exec thread-local storage (build it with -fPIC's default model)");
         default:
             return fail(l, "unsupported relocation type %u", (unsigned)ELF64_R_TYPE(r->r_info));
         }
@@ -698,9 +602,6 @@ void *pokopia_mod_lib_open(const char *path, char *err, size_t errn)
     if (!l.lib)
         return NULL;
     l.lib->physical = -1;
-    linux_stdin = stdin;
-    linux_stdout = stdout;
-    linux_stderr = stderr;
     l.fd = open(path, O_RDONLY);
     if (l.fd < 0) {
         fail(&l, "cannot open %s", path);
@@ -711,6 +612,15 @@ void *pokopia_mod_lib_open(const char *path, char *err, size_t errn)
     pokopia_mods_trace("lib %s: open", path);
     bool ok = read_headers(&l) && map_image(&l);
     pokopia_mods_trace("lib: mapped at %p, %" PRIu64 " KB: %s", (void *)l.lib->base, l.lib->span >> 10, ok ? "ok" : l.error);
+    if (ok && l.lib->tls_size) {
+        if (tls_count >= TLS_MODULES || pthread_key_create(&tls_keys[tls_count + 1], free)) {
+            fail(&l, "too many mods with thread-local storage");
+            ok = false;
+        } else {
+            l.lib->tls_module = ++tls_count;
+            tls_libs[tls_count] = l.lib;
+        }
+    }
     ok = ok && shift_data(&l) && read_dynamic(&l, &d) && relocate(&l, d.rela, d.rela_size) &&
          relocate(&l, d.plt, d.plt_size);
     pokopia_mods_trace("lib: relocated (%zu symbols): %s", l.lib->symbol_count, ok ? "ok" : l.error);
@@ -728,6 +638,25 @@ void *pokopia_mod_lib_open(const char *path, char *err, size_t errn)
             d.init_array[i]();
     pokopia_mods_trace("lib: initialised (%zu init functions)", d.init_array_size);
     return l.lib;
+}
+
+/* __tls_get_addr for mods: this thread's block of the library, made from its template on first use */
+void *pokopia_mod_tls_get_addr(const TlsIndex *index)
+{
+    if (!index->module || index->module > tls_count)
+        abort();
+    const ModLib *m = tls_libs[index->module];
+    uint8_t *block = pthread_getspecific(tls_keys[index->module]);
+    if (!block) {
+        void *memory = NULL;
+        if (posix_memalign(&memory, m->tls_align < 16 ? 16 : m->tls_align, m->tls_size ? m->tls_size : 1))
+            abort();
+        block = memory;
+        memcpy(block, m->base + moved(m, m->tls_image), m->tls_file);
+        memset(block + m->tls_file, 0, m->tls_size - m->tls_file);
+        pthread_setspecific(tls_keys[index->module], block);
+    }
+    return block + index->offset;
 }
 
 void *pokopia_mod_lib_sym(void *lib, const char *name)

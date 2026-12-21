@@ -1,0 +1,36 @@
+#version 450
+// 1.5.0: what Modtopia mods add to the final (upscaled) image (gfx-bridge/mods_draw.c): a colour matrix over the whole
+// picture (a mod's colour filter), then the shapes and text mods drew this frame, a 1920x1080 layer of premultiplied
+// RGBA8 scaled to the picture. The image is the sRGB-encoded result viewed as UNORM, so both work on encoded values,
+// as Modtopia's hosts on PC do (the matrix is "in sRGB 0..1").
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba8) uniform image2D target;
+layout(set = 0, binding = 1, std430) readonly buffer Layer { uint px[]; };
+layout(push_constant) uniform Params {
+    uvec2 size;   // the picture
+    uvec2 origin; // the part of it this dispatch covers
+    uvec2 extent;
+    uint flags;   // 1: apply the matrix, 2: blend the layer
+    uint pad;
+    vec4 m0, m1, m2; // rows of the 3x4 matrix: r' = dot(m0.xyz, rgb) + m0.w, ...
+} p;
+
+void main()
+{
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (at.x >= p.extent.x || at.y >= p.extent.y)
+        return;
+    ivec2 q = ivec2(p.origin + at);
+    vec4 c = imageLoad(target, q);
+    if ((p.flags & 1u) != 0u) {
+        vec3 rgb = c.rgb;
+        c.rgb = clamp(vec3(dot(p.m0.xyz, rgb) + p.m0.w, dot(p.m1.xyz, rgb) + p.m1.w, dot(p.m2.xyz, rgb) + p.m2.w),
+                      0.0, 1.0);
+    }
+    if ((p.flags & 2u) != 0u) {
+        uint lx = uint(q.x) * 1920u / p.size.x, ly = uint(q.y) * 1080u / p.size.y;
+        vec4 s = unpackUnorm4x8(px[ly * 1920u + lx]);
+        c.rgb = s.rgb + c.rgb * (1.0 - s.a);
+    }
+    imageStore(target, q, vec4(c.rgb, 1.0));
+}

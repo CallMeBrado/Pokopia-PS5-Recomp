@@ -86,6 +86,18 @@ typedef struct {
      * blended into the FSR output at (banner_x, banner_y) while banner_alpha
      * is above zero. Built on first use. */
     bool banner_tried, banner_ready;
+    /* 1.5.0: Modtopia mods' shapes and colour matrix (gfx-bridge/mods_draw.c), blended into the FSR output: a 1920x1080
+     * layer per present slot and the pipeline of gfx-bridge/shaders/mods_overlay.comp, made on first use */
+    bool mods_tried, mods_ready;
+    VkBuffer mods_buffers[3];
+    VkDeviceMemory mods_memory[3];
+    uint32_t *mods_layers[3];
+    bool mods_coherent[3];
+    VkDescriptorSetLayout mods_set_layout;
+    VkPipelineLayout mods_layout;
+    VkPipeline mods_pipeline;
+    VkDescriptorPool mods_pool;
+    VkDescriptorSet mods_sets[3];
     VkBuffer banner_buffer;
     VkDeviceMemory banner_memory;
     VkDescriptorSetLayout banner_set_layout;

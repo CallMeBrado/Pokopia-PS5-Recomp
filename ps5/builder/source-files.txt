@@ -18,6 +18,8 @@ gfx-bridge/fsp.h
 gfx-bridge/fsr_shaders.h
 gfx-bridge/game_capture.c
 gfx-bridge/game_capture.h
+gfx-bridge/https.c
+gfx-bridge/https.h
 gfx-bridge/jpeg_encode.c
 gfx-bridge/jpeg_encode.h
 gfx-bridge/linkplay.c
@@ -36,8 +38,12 @@ gfx-bridge/lsfg_glue.h
 gfx-bridge/make-setup-page.py
 gfx-bridge/mod_elf.c
 gfx-bridge/mod_hooks300.inc
+gfx-bridge/mod_libc.c
 gfx-bridge/mods.c
 gfx-bridge/mods.h
+gfx-bridge/mods_audio.c
+gfx-bridge/mods_draw.c
+gfx-bridge/mods_draw.h
 gfx-bridge/nup_zstd.c
 gfx-bridge/nup_zstd.h
 gfx-bridge/nvn-layout-include/volk.h
@@ -69,6 +75,7 @@ gfx-bridge/setup_web.c
 gfx-bridge/setup_web.h
 gfx-bridge/shader_cache.c
 gfx-bridge/shader_cache.h
+gfx-bridge/shaders/mods_overlay.comp
 gfx-bridge/splash.c
 gfx-bridge/splash.h
 gfx-bridge/splash_qoi.inc

@@ -289,6 +289,37 @@ static void draw_text(const Canvas *c, int x, int y, const char *text, float sca
     }
 }
 
+/* 1.5.0: the menu font for other drawers (gfx-bridge/mods_draw.c): plot(user, x, y, coverage 0..255) for each pixel of
+ * text whose top left is at x, y and whose line is `height` pixels high; returns the text's width. */
+int pokopia_font_draw(const char *text, int x, int y, float height,
+                      void (*plot)(void *user, int x, int y, unsigned coverage), void *user)
+{
+    const float scale = height / (float)OSK_FONT_CELL;
+    float pen = (float)x;
+    for (const char *t = text; *t; ++t) {
+        if (*t < 32 || *t >= 127)
+            continue;
+        const unsigned g = (unsigned)(*t - 32);
+        if (plot) {
+            const int cell_w = (int)(osk_glyphs[g].width * scale), cell_h = (int)(OSK_FONT_CELL * scale);
+            const int left = (int)(pen - osk_glyphs[g].origin * scale);
+            for (int j = 0; j < cell_h; ++j) {
+                const unsigned sy = (unsigned)((float)j / scale);
+                for (int i = 0; i < cell_w; ++i) {
+                    const unsigned sx = (unsigned)((float)i / scale);
+                    if (sx >= osk_glyphs[g].width || sy >= OSK_FONT_CELL)
+                        continue;
+                    const unsigned coverage = osk_font_atlas[sy * OSK_FONT_ATLAS_WIDTH + osk_glyphs[g].x + sx];
+                    if (coverage)
+                        plot(user, left + i, y + j, coverage);
+                }
+            }
+        }
+        pen += osk_glyphs[g].advance * scale;
+    }
+    return (int)(pen - (float)x);
+}
+
 /* A small dark disc with a white PlayStation symbol, for the button legend. */
 static void button_icon(const Canvas *c, int cx, int cy, int r, char symbol)
 {
@@ -1266,6 +1297,14 @@ void pokopia_notice_draw(const char *text, uint8_t *pixels, unsigned width, unsi
 void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8_t *pixels, unsigned width,
                               unsigned height, bool bgra)
 {
+    pokopia_question_draw("Help fix a bug",
+                          message && *message ? message : "The developer would like a copy of your save to fix a bug.",
+                          "Send my save", "Don't send", choice, cross, pixels, width, height, bgra);
+}
+
+void pokopia_question_draw(const char *title, const char *message, const char *yes, const char *no, int choice,
+                           bool cross, uint8_t *pixels, unsigned width, unsigned height, bool bgra)
+{
     /* Laid out for a 1400 x 600 panel and scaled. */
     const float s = (float)width / 1400.0f;
     const Color frame = {24, 32, 80}, band = {38, 52, 128}, white = {255, 255, 255}, panel = {247, 248, 250},
@@ -1274,7 +1313,6 @@ void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8
     fill(&c, 0, 0, (int)width, (int)height, frame);
     const int border = (int)(6 * s) + 1, head = (int)(110 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
-    static const char *const title = "Help fix a bug";
     draw_text(&c, (int)(50 * s), (int)(76 * s), title, 0.8f * s, white);
     static const char *const brand = "Pokopia PS5";
     draw_text(&c, (int)width - (int)(50 * s) - text_width(brand, 0.45f * s), (int)(72 * s), brand, 0.45f * s,
@@ -1282,7 +1320,7 @@ void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
 
     /* the message, word-wrapped to four lines */
-    const char *p = message && *message ? message : "The developer would like a copy of your save to fix a bug.";
+    const char *p = message ? message : "";
     const float text_scale = 0.6f * s;
     const int room = (int)width - (int)(100 * s);
     for (int i = 0; i < 4 && *p; ++i) {
@@ -1308,7 +1346,7 @@ void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8
     }
 
     /* the two buttons */
-    static const char *const labels[2] = {"Send my save", "Don't send"};
+    const char *const labels[2] = {yes, no};
     const int bw = (int)(470 * s), bh = (int)(96 * s), gap = (int)(60 * s), by = (int)height - (int)(200 * s);
     int bx = ((int)width - 2 * bw - gap) / 2;
     for (int i = 0; i < 2; ++i, bx += bw + gap) {
@@ -1330,7 +1368,7 @@ void pokopia_save_prompt_draw(const char *message, int choice, bool cross, uint8
     lx += text_width("Choose", 0.5f * s) + (int)(50 * s);
     button_icon(&c, lx + icon_r, legend_y, icon_r, cross ? 'o' : 'x');
     lx += 2 * icon_r + (int)(12 * s);
-    draw_text(&c, lx, legend_y + (int)(16 * s), "Don't send", 0.5f * s, ink);
-    lx += text_width("Don't send", 0.5f * s) + (int)(50 * s);
+    draw_text(&c, lx, legend_y + (int)(16 * s), no, 0.5f * s, ink);
+    lx += text_width(no, 0.5f * s) + (int)(50 * s);
     draw_text(&c, lx, legend_y + (int)(16 * s), "Left/Right  Select", 0.5f * s, ink);
 }

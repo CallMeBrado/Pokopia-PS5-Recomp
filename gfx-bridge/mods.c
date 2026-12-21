@@ -4,7 +4,12 @@
  * guest memory and registers, calls into the game, the controller, notices and the log. */
 #include "mods.h"
 
+#include "https.h"
+#include "mods_draw.h"
 #include "telemetry.h" /* pokopia_notice_text */
+#ifdef __PROSPERO__
+#include "save_profile.h" /* pokopia_save_root */
+#endif
 
 #include <dirent.h>
 #include <errno.h>
@@ -13,7 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 #ifdef __PROSPERO__
 #include <nxrecomp/ctx.h>
@@ -292,6 +299,13 @@ static int be_hook_built_in(void *user, uint64_t address, int kind)
     return built_serves(address) >= kind;
 }
 
+/* The player's save folder (the PS5 profile's: horizon/save_profile.c); mods only copy from it */
+static const char *be_save_dir(void *user)
+{
+    (void)user;
+    return pokopia_save_root();
+}
+
 static int be_notify(void *user, const char *mod_id, const char *text, double seconds)
 {
     (void)user;
@@ -299,6 +313,402 @@ static int be_notify(void *user, const char *mod_id, const char *text, double se
     (void)mod_id;
     snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s", text);
     __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+    return MT_OK;
+}
+
+/* --- the network (API 0.4): one request on a thread of its own, through the PS5's HTTP library (https.c). The core
+ * has checked the host against the mod's own list; no redirects, cookies or sign-in. --- */
+typedef struct {
+    char method[8];
+    char *url, *body;
+    size_t size;
+    void (*done)(void *token, int status, const char *body, size_t n);
+    void *token;
+} NetJob;
+
+static void *net_thread(void *arg)
+{
+    NetJob *job = arg;
+    char *answer = NULL, error[160] = "";
+    size_t n = 0;
+    const int status = pokopia_https(job->method, job->url, job->body ? "application/json" : NULL, job->body, job->size,
+                                     false, 8u << 20, &answer, &n, error, sizeof error);
+    if (!status)
+        log_line("network: %s %s: no answer (%s)", job->method, job->url, error);
+    job->done(job->token, status, answer ? answer : "", answer ? n : 0);
+    free(answer);
+    free(job->url);
+    free(job->body);
+    free(job);
+    return NULL;
+}
+
+static int be_net_request(void *user, const char *method, const char *url, const char *body, size_t n,
+                          void (*done)(void *token, int status, const char *body, size_t n), void *token)
+{
+    (void)user;
+    NetJob *job = calloc(1, sizeof *job);
+    if (!job)
+        return MT_ERR;
+    snprintf(job->method, sizeof job->method, "%s", method);
+    job->url = strdup(url);
+    if (body && n) {
+        job->body = malloc(n);
+        if (job->body)
+            memcpy(job->body, body, n);
+        job->size = n;
+    }
+    job->done = done;
+    job->token = token;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    const int r = job->url && (!body || !n || job->body) ? pthread_create(&thread, &attr, net_thread, job) : -1;
+    pthread_attr_destroy(&attr);
+    if (r) {
+        free(job->url);
+        free(job->body);
+        free(job);
+        return MT_ERR;
+    }
+    return MT_OK;
+}
+
+/* --- questions to the player (API 0.11): yes / no in the save prompt's dialog (loader_native.c takes it when the
+ * player is free), a line of text on the on-screen keyboard (on a thread of its own). One open at a time. --- */
+static pthread_mutex_t question_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    bool pending, open;
+    char title[64], message[200];
+    void (*done)(void *token, int ok, const char *text);
+    void *token;
+    bool quit; /* the game's own "quit?" (request_quit), not a mod's */
+} question;
+static volatile bool quit_requested;
+
+bool pokopia_mods_question_take(char *title, size_t title_room, char *message, size_t message_room)
+{
+    pthread_mutex_lock(&question_lock);
+    const bool take = question.pending && !question.open;
+    if (take) {
+        question.open = true;
+        snprintf(title, title_room, "%s", question.title);
+        snprintf(message, message_room, "%s", question.message);
+    }
+    pthread_mutex_unlock(&question_lock);
+    return take;
+}
+
+void pokopia_mods_question_answer(int yes)
+{
+    pthread_mutex_lock(&question_lock);
+    void (*done)(void *, int, const char *) = question.done;
+    void *token = question.token;
+    const bool quit = question.quit;
+    question.pending = question.open = false;
+    pthread_mutex_unlock(&question_lock);
+    if (quit) {
+        if (yes)
+            quit_requested = true;
+    } else if (done) {
+        done(token, yes ? 1 : 0, "");
+    }
+}
+
+bool pokopia_mods_quit_requested(void) { return quit_requested; }
+
+typedef struct {
+    char title[96], initial[256];
+    int max;
+    void (*done)(void *token, int ok, const char *text);
+    void *token;
+} TextJob;
+
+static void *text_thread(void *arg)
+{
+    TextJob *job = arg;
+    char text[256] = "";
+    const bool ok = pokopia_mods_keyboard(job->title, job->initial, (unsigned)job->max, text, sizeof text);
+    pthread_mutex_lock(&question_lock);
+    question.pending = question.open = false;
+    pthread_mutex_unlock(&question_lock);
+    job->done(job->token, ok ? 1 : 0, ok ? text : "");
+    free(job);
+    return NULL;
+}
+
+static int be_ask(void *user, const char *mod_id, int kind, const char *title, const char *initial, int max_bytes,
+                  void (*done)(void *token, int ok, const char *text), void *token)
+{
+    (void)user;
+    pthread_mutex_lock(&question_lock);
+    const bool busy = question.pending;
+    if (!busy)
+        question.pending = true;
+    pthread_mutex_unlock(&question_lock);
+    if (busy)
+        return MT_ERR_STATE;
+    if (kind == MT_ASK_CONFIRM) {
+        pthread_mutex_lock(&question_lock);
+        snprintf(question.title, sizeof question.title, "%s", mod_id);
+        snprintf(question.message, sizeof question.message, "%s", title ? title : "");
+        question.done = done;
+        question.token = token;
+        question.quit = false;
+        pthread_mutex_unlock(&question_lock);
+        return MT_OK;
+    }
+    TextJob *job = calloc(1, sizeof *job);
+    if (!job) {
+        pokopia_mods_question_answer(0);
+        return MT_ERR;
+    }
+    snprintf(job->title, sizeof job->title, "%s", title ? title : mod_id);
+    snprintf(job->initial, sizeof job->initial, "%s", initial ? initial : "");
+    job->max = max_bytes > 0 && max_bytes < 255 ? max_bytes : 255;
+    job->done = done;
+    job->token = token;
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int r = pthread_create(&thread, &attr, text_thread, job);
+    pthread_attr_destroy(&attr);
+    if (r) {
+        free(job);
+        pthread_mutex_lock(&question_lock);
+        question.pending = false;
+        pthread_mutex_unlock(&question_lock);
+        return MT_ERR;
+    }
+    return MT_OK;
+}
+
+/* A mod asks for the game to end: with the question first (ask) or at once. The present loop ends it. */
+static int be_request_quit(void *user, const char *mod_id, int ask)
+{
+    (void)user;
+    if (!ask) {
+        log_line("%s asked to quit the game", mod_id);
+        quit_requested = true;
+        return MT_OK;
+    }
+    pthread_mutex_lock(&question_lock);
+    const bool busy = question.pending;
+    if (!busy) {
+        question.pending = true;
+        snprintf(question.title, sizeof question.title, "Quit Pokopia?");
+        snprintf(question.message, sizeof question.message,
+                 "%s would like to close the game. Unsaved progress is lost.", mod_id);
+        question.done = NULL;
+        question.quit = true;
+    }
+    pthread_mutex_unlock(&question_lock);
+    return busy ? MT_ERR_STATE : MT_OK;
+}
+
+/* --- game memory for mods (API 0.9): bump-allocated from a region at 0x7f00000000, which the game never uses (its
+ * modules are at 0x71.., heap 0x78.., stacks 0x7c.., TLS 0x7e..); mapped on first use, never given back. --- */
+#define GUEST_ALLOC_BASE UINT64_C(0x7f00000000)
+#define GUEST_ALLOC_SIZE (64u << 20)
+static pthread_mutex_t alloc_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t alloc_next;
+
+static uint64_t be_guest_alloc(void *user, size_t n)
+{
+    (void)user;
+    uint64_t address = 0;
+    pthread_mutex_lock(&alloc_lock);
+    if (!alloc_next) {
+        void *want = (void *)(uintptr_t)GUEST_ALLOC_BASE;
+        void *got = mmap(want, GUEST_ALLOC_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | 0x1000 /* MAP_ANON */, -1, 0);
+        if (got == want)
+            alloc_next = GUEST_ALLOC_BASE;
+        else {
+            if (got != MAP_FAILED)
+                munmap(got, GUEST_ALLOC_SIZE);
+            alloc_next = UINT64_MAX; /* none */
+            log_line("game memory for mods: cannot map it at %#" PRIx64, GUEST_ALLOC_BASE);
+        }
+    }
+    n = (n + 15) & ~(size_t)15;
+    if (alloc_next != UINT64_MAX && alloc_next + n <= GUEST_ALLOC_BASE + GUEST_ALLOC_SIZE) {
+        address = alloc_next;
+        alloc_next += n;
+    }
+    pthread_mutex_unlock(&alloc_lock);
+    return address;
+}
+
+/* --- screenshots (API 0.2): the next presented picture as a PNG, through the present thread's frame copy (the
+ * reports' thumbnails, game_capture.h: raw mode), written on a thread of its own --- */
+#include "game_capture.h"
+extern int compress2(unsigned char *dest, unsigned long *dest_len, const unsigned char *source, unsigned long source_len,
+                     int level);
+static pthread_mutex_t shot_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t crc_table[256];
+static uint32_t png_crc(uint32_t crc, const unsigned char *p, size_t n)
+{
+    if (!crc_table[1])
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k)
+                c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            crc_table[i] = c;
+        }
+    for (size_t i = 0; i < n; ++i)
+        crc = crc_table[(crc ^ p[i]) & 0xff] ^ (crc >> 8);
+    return crc;
+}
+static void png_chunk(FILE *f, const char *type, const unsigned char *data, uint32_t n)
+{
+    const unsigned char len[4] = {n >> 24, n >> 16 & 0xff, n >> 8 & 0xff, n & 0xff};
+    fwrite(len, 1, 4, f);
+    fwrite(type, 1, 4, f);
+    if (n)
+        fwrite(data, 1, n, f);
+    uint32_t crc = png_crc(0xffffffffu, (const unsigned char *)type, 4);
+    crc = png_crc(crc, data, n) ^ 0xffffffffu;
+    const unsigned char c[4] = {crc >> 24, crc >> 16 & 0xff, crc >> 8 & 0xff, crc & 0xff};
+    fwrite(c, 1, 4, f);
+}
+
+static void *shot_thread(void *arg)
+{
+    char *path = arg;
+    pthread_mutex_lock(&shot_lock);
+    PokopiaThumbnail *thumb = &pokopia_thumbnail;
+    __atomic_store_n(&thumb->ready, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&thumb->want_raw, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&thumb->requested, 1, __ATOMIC_RELEASE);
+    struct timespec wait = {0, 5000000};
+    for (int i = 0; i < 2000 && !__atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE); ++i)
+        nanosleep(&wait, NULL);
+    __atomic_store_n(&thumb->requested, 0, __ATOMIC_RELEASE);
+    bool ok = __atomic_load_n(&thumb->ready, __ATOMIC_ACQUIRE) && thumb->raw && thumb->raw_w && thumb->raw_h;
+    if (ok) {
+        const uint32_t w = thumb->raw_w, h = thumb->raw_h;
+        const size_t row = (size_t)w * 3 + 1, raw_size = row * h;
+        unsigned char *rows = malloc(raw_size);
+        unsigned long packed_size = (unsigned long)(raw_size + raw_size / 1000 + 64);
+        unsigned char *packed = malloc(packed_size);
+        ok = rows && packed;
+        for (uint32_t y = 0; ok && y < h; ++y) {
+            unsigned char *out = rows + y * row;
+            const unsigned char *in = thumb->raw + (size_t)y * w * 4;
+            out[0] = 0; /* no filter */
+            for (uint32_t x = 0; x < w; ++x) {
+                out[1 + x * 3] = in[x * 4 + (thumb->raw_bgra ? 2 : 0)];
+                out[2 + x * 3] = in[x * 4 + 1];
+                out[3 + x * 3] = in[x * 4 + (thumb->raw_bgra ? 0 : 2)];
+            }
+        }
+        ok = ok && compress2(packed, &packed_size, rows, (unsigned long)raw_size, 1) == 0;
+        FILE *f = ok ? fopen(path, "wb") : NULL;
+        if (f) {
+            static const unsigned char signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+            fwrite(signature, 1, 8, f);
+            const unsigned char ihdr[13] = {w >> 24, w >> 16 & 0xff, w >> 8 & 0xff, w & 0xff,
+                                            h >> 24, h >> 16 & 0xff, h >> 8 & 0xff, h & 0xff, 8, 2, 0, 0, 0};
+            png_chunk(f, "IHDR", ihdr, 13);
+            png_chunk(f, "IDAT", packed, (uint32_t)packed_size);
+            png_chunk(f, "IEND", NULL, 0);
+            ok = fclose(f) == 0;
+        } else {
+            ok = false;
+        }
+        free(rows);
+        free(packed);
+    }
+    __atomic_store_n(&thumb->want_raw, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&shot_lock);
+    log_line("screenshot %s: %s", path, ok ? "saved" : "failed");
+    free(path);
+    return NULL;
+}
+
+static int be_screenshot(void *user, const char *path)
+{
+    (void)user;
+    char *copy = strdup(path);
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int r = copy ? pthread_create(&thread, &attr, shot_thread, copy) : -1;
+    pthread_attr_destroy(&attr);
+    if (r) {
+        free(copy);
+        return MT_ERR;
+    }
+    return MT_OK;
+}
+
+/* The game's 2D shown or hidden (API 0.3): the core passes 0 while any mod hides it */
+volatile bool pokopia_mods_ui_hidden;
+static int be_ui_visible(void *user, int visible)
+{
+    (void)user;
+    pokopia_mods_ui_hidden = !visible;
+    return MT_OK;
+}
+
+/* Sound (API 0.5): mods_audio.c mixes the voices into the game's output */
+int pokopia_mods_audio_write(int voice, const int16_t *stereo, int frames);
+int pokopia_mods_audio_queued(int voice);
+void pokopia_mods_audio_clear(int voice);
+static int be_audio_write(void *user, int voice, const int16_t *stereo, int frames)
+{
+    (void)user;
+    return pokopia_mods_audio_write(voice, stereo, frames);
+}
+static int be_audio_queued(void *user, int voice)
+{
+    (void)user;
+    return pokopia_mods_audio_queued(voice);
+}
+static int be_audio_clear(void *user, int voice)
+{
+    (void)user;
+    pokopia_mods_audio_clear(voice);
+    return MT_OK;
+}
+
+/* The selected local title and account (API 0.12): the game's title id and the account the port gives the game. */
+static int be_save_identity(void *user, MtSaveIdentity *out)
+{
+    (void)user;
+    out->title_id = UINT64_C(0x0400a3a01ee4c000);
+    const uint64_t words[2] = {UINT64_C(0x0000000000000001), UINT64_C(0x6e78727475736572)}; /* account_identity.h */
+    memcpy(out->account_id, words, sizeof words);
+    return MT_OK;
+}
+
+/* What mods draw over the picture and their colour filter (mods_draw.c; live_present.c blends them in) */
+static int be_draw_line(void *user, float x0, float y0, float x1, float y1, float width, uint32_t rgba)
+{
+    (void)user;
+    return pokopia_mods_draw_line(x0, y0, x1, y1, width, rgba) ? MT_ERR : MT_OK;
+}
+static int be_draw_rect(void *user, float x, float y, float w, float h, uint32_t rgba)
+{
+    (void)user;
+    return pokopia_mods_draw_rect(x, y, w, h, rgba) ? MT_ERR : MT_OK;
+}
+static int be_draw_text(void *user, float x, float y, float size, uint32_t rgba, const char *text)
+{
+    (void)user;
+    return pokopia_mods_draw_text(x, y, size, rgba, text) ? MT_ERR : MT_OK;
+}
+static int be_color_matrix(void *user, const float *m12)
+{
+    (void)user;
+    pokopia_mods_set_color_matrix(m12);
     return MT_OK;
 }
 
@@ -393,6 +803,21 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
         .call_original = be_call_original,
         .hook_built_in = be_hook_built_in,
         .notify = be_notify,
+        .save_dir = be_save_dir,
+        .draw_line = be_draw_line,
+        .draw_rect = be_draw_rect,
+        .draw_text = be_draw_text,
+        .color_matrix = be_color_matrix,
+        .net_request = be_net_request,
+        .ask = be_ask,
+        .request_quit = be_request_quit,
+        .guest_alloc = be_guest_alloc,
+        .save_identity = be_save_identity,
+        .audio_write = be_audio_write,
+        .audio_queued = be_audio_queued,
+        .audio_clear = be_audio_clear,
+        .ui_visible = be_ui_visible,
+        .screenshot = be_screenshot,
         .pad_read = be_pad_read,
         .pad_hold = be_pad_hold,
         .pad_block = be_pad_block,
@@ -482,6 +907,7 @@ unsigned pokopia_mods_running(void) { return running_count; }
 #else
 /* Desktop builds: no mods. */
 volatile bool pokopia_mods_active;
+volatile bool pokopia_mods_ui_hidden;
 void pokopia_mods_start(const char *game_version, const char *build_id) { (void)game_version; (void)build_id; }
 int pokopia_mods_hook(Ctx *context, uint64_t address) { (void)context; (void)address; return 0; }
 int pokopia_mods_point(uint64_t address) { (void)address; return 0; }
@@ -489,6 +915,13 @@ void pokopia_mods_note_thread(Ctx *context) { (void)context; }
 void pokopia_mods_frame(void) {}
 void pokopia_mods_pad(HznHidPad *pad) { (void)pad; }
 unsigned pokopia_mods_running(void) { return 0; }
+bool pokopia_mods_question_take(char *title, size_t title_room, char *message, size_t message_room)
+{
+    (void)title, (void)title_room, (void)message, (void)message_room;
+    return false;
+}
+void pokopia_mods_question_answer(int yes) { (void)yes; }
+bool pokopia_mods_quit_requested(void) { return false; }
 #endif
 
 /* --- importing ----------------------------------------------------------------------------------------------------- */

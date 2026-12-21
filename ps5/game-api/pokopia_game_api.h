@@ -145,7 +145,7 @@ bool pokopia_game_load(const char *path, char *error, size_t error_size);
  * on the player's own dump files, put in POKOPIA_GAME_PACKAGE_ROOT by RecompStore's
  * "Your game files" slots or by FTP: exefs/ (the update's plain NSOs) and romfs/. */
 /* Set by pokopia_game_boot when the shipped module is used: the folders holding the
- * player's exefs (module images come from its NSOs, not modules/*.bin) and romfs.
+ * player's exefs (module images come from its NSOs, not modules/<name>.bin) and romfs.
  * NULL with a builder-made package. */
 extern const char *pokopia_game_exefs_dir;
 extern const char *pokopia_game_romfs_dir;

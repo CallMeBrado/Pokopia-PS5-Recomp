@@ -344,6 +344,9 @@ static unsigned prompt_seen_seq;
 static uint64_t prompt_since_ms, prompt_previous;
 static char prompt_message[sizeof pokopia_save_message];
 static atomic_bool prompt_dirty;
+/* 1.5.0: the prompt also asks a mod's yes / no question (or the "quit?" a mod asked for): prompt_mod, with its title */
+static bool prompt_mod;
+static char prompt_title[64];
 
 /* Called with pad_mutex held, on the pad as the guest would see it. */
 static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
@@ -356,6 +359,7 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
         if (prompt_request > 0) {
             memcpy(prompt_message, pokopia_save_message, sizeof prompt_message);
             prompt_message[sizeof prompt_message - 1] = '\0';
+            prompt_mod = false;
             prompt_open = true;
             prompt_armed = false;
             prompt_choice = 1;
@@ -363,6 +367,16 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
             atomic_store_explicit(&prompt_dirty, true, memory_order_release);
             fprintf(probe_log, "Save request %ld: asking the player\n", prompt_request);
         }
+    }
+    if (!prompt_open && !menu_open && !menu_release_wait && !atomic_load_explicit(&osk_active, memory_order_acquire) &&
+        pokopia_mods_question_take(prompt_title, sizeof prompt_title, prompt_message, sizeof prompt_message)) {
+        prompt_mod = true;
+        prompt_open = true;
+        prompt_armed = false;
+        prompt_choice = 1;
+        prompt_since_ms = now_ms;
+        atomic_store_explicit(&prompt_dirty, true, memory_order_release);
+        fprintf(probe_log, "Mod question (%s): asking the player\n", prompt_title);
     }
     if (!prompt_open)
         return false;
@@ -385,8 +399,13 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
         if (answer >= 0) {
             prompt_open = false;
             menu_release_wait = true; /* the game sees nothing until these buttons are let go */
-            pokopia_save_request_answer(prompt_request, answer);
-            fprintf(probe_log, "Save request %ld: the player said %s\n", prompt_request, answer ? "yes" : "no");
+            if (prompt_mod) {
+                pokopia_mods_question_answer(answer);
+                fprintf(probe_log, "Mod question (%s): the player said %s\n", prompt_title, answer ? "yes" : "no");
+            } else {
+                pokopia_save_request_answer(prompt_request, answer);
+                fprintf(probe_log, "Save request %ld: the player said %s\n", prompt_request, answer ? "yes" : "no");
+            }
             atomic_store_explicit(&prompt_dirty, true, memory_order_release);
         }
     }
@@ -4230,8 +4249,25 @@ static bool execute_nvn_compute_generic(void *opaque, const PokopiaGenericComput
     return result == VK_SUCCESS;
 }
 
+/* 1.5.0: the textures the game presents (its window's), for Modtopia's ui_visible: while a mod hides the game's 2D, a
+ * draw with vertex inputs into one of them is left out (the HUD, markers, menus, text); full-screen draws without
+ * vertex inputs (the 3D picture's composite, fades, a blurred menu background) stay, as Recompia does it. */
+static PokopiaVkTexture *_Atomic presented_textures[4];
+
+static bool hidden_ui_draw(const PokopiaGenericDraw *draw)
+{
+    if (!pokopia_mods_ui_hidden || !draw->attribute_count || !draw->target)
+        return false;
+    for (int i = 0; i < 4; ++i)
+        if (atomic_load_explicit(&presented_textures[i], memory_order_relaxed) == draw->target)
+            return true;
+    return false;
+}
+
 static bool execute_nvn_draw_generic(void *opaque, const PokopiaGenericDraw *draw)
 {
+    if (hidden_ui_draw(draw))
+        return true;
     VkResult result = VK_SUCCESS;
     const unsigned weight = (pokopia_debug_flags & POKOPIA_DEBUG_SAMPLE_DRAWS) ? 16u : 1u;
     const bool timed = weight == 1 || pokopia_timing_sample(generic_draw_ok + generic_draw_failed);
@@ -4841,8 +4877,14 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32]);
  * replay worker, so the game starts its next frame meanwhile (it waited ~30 ms
  * a frame for the worker here). Images stay acquired until then; acquiring
  * waits for the worker only when none is free. */
+/* 1.5.0: the game presented on this thread: the mods' FrameStart runs at its next graphics call (dispatch_graphics),
+ * on the game's own thread and before any lock, so the mods' calls into the game are safe there. */
+static _Thread_local bool mods_frame_due;
+
 static NvnFrontReplyKind present_nvn_frame(const uint64_t x[32])
 {
+    if (pokopia_mods_active)
+        mods_frame_due = true;
 #if defined(__PROSPERO__)
     frame_trace("present-call", 0, x[2], 0);
     delay_frame_mark();
@@ -4932,7 +4974,6 @@ static void frame_kind_note(void)
 
 static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
 {
-    pokopia_mods_frame(); /* 1.5.0: the mods' FrameStart, on the game's thread */
     frame_kind_note();
 #if defined(__PROSPERO__)
     if (delay_listed[0])
@@ -5086,6 +5127,11 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         if (live_output.notice_visible && now_ms > notice_until_ms)
             live_output.notice_visible = false;
     }
+    if (pokopia_mods_quit_requested()) { /* 1.5.0: a mod ended the game (the player agreed when it asked) */
+        fprintf(probe_log, "A mod closed the game\n");
+        fflush(probe_log);
+        exit(0);
+    }
     if (atomic_exchange_explicit(&prompt_dirty, false, memory_order_acq_rel) && live_output.present) {
         /* 1.3.9: the save request prompt (save_prompt_pad), centred over the game. */
         pthread_mutex_lock(&pad_mutex);
@@ -5098,10 +5144,18 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         bool prompt_bgra = false;
         const uint32_t prompt_w = live_output.present->extent.width * 1400 / 3840;
         const uint32_t prompt_h = prompt_w * 600 / 1400;
+        const bool mod = prompt_mod;
+        char title[sizeof prompt_title];
+        memcpy(title, prompt_title, sizeof title);
         if (open && pokopia_live_present_prompt_pixels(&live_output, prompt_w, prompt_h, &prompt_pixels, &prompt_bgra) ==
                         VK_SUCCESS) {
-            pokopia_save_prompt_draw(message, choice, pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS, prompt_pixels,
-                                     prompt_w, prompt_h, prompt_bgra);
+            if (mod) /* 1.5.0: a mod's question */
+                pokopia_question_draw(title, message, "Yes", "No", choice,
+                                      pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS, prompt_pixels, prompt_w,
+                                      prompt_h, prompt_bgra);
+            else
+                pokopia_save_prompt_draw(message, choice, pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS,
+                                         prompt_pixels, prompt_w, prompt_h, prompt_bgra);
             pokopia_live_present_prompt_flush(&live_output);
             live_output.prompt_visible = true;
         } else {
@@ -5169,6 +5223,14 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     }
 #if defined(__PROSPERO__)
     last_present.texture = texture;
+    { /* 1.5.0: hidden_ui_draw */
+        static unsigned next;
+        bool known = false;
+        for (int i = 0; i < 4; ++i)
+            known |= atomic_load_explicit(&presented_textures[i], memory_order_relaxed) == texture;
+        if (!known)
+            atomic_store_explicit(&presented_textures[next++ & 3], texture, memory_order_relaxed);
+    }
     last_present.extent = frame.extent;
     last_present.crop = frame.crop;
     last_present.presented_ns = stat_now_ns();
@@ -5960,6 +6022,10 @@ static bool dispatch_graphics_inner(Ctx *context, uint64_t address);
 static bool dispatch_graphics(Ctx *context, uint64_t address)
 {
     pokopia_mods_note_thread(context); /* 1.5.0: mods' guest calls from the frame event run on this thread */
+    if (mods_frame_due) {
+        mods_frame_due = false;
+        pokopia_mods_frame();
+    }
 #ifndef _WIN32
     /* R94: every guest indirect call (the game's virtual calls on all its
      * threads) comes here first. Rule out non-graphics targets before the
@@ -7121,6 +7187,77 @@ static bool run_applet_keyboard(void *opaque, const HznSwkbdRequest *request, ui
     text[i] = 0;
     fprintf(probe_log, "Software keyboard: %s \"%s\"\n", state == POKOPIA_OSK_DONE ? "entered" : "cancelled", osk.text);
     fflush(probe_log);
+    return state == POKOPIA_OSK_DONE;
+}
+
+/* 1.5.0: the on-screen keyboard for a Modtopia mod's question (mods.c, on a thread of its own while the game runs, so
+ * its own presents show the keyboard; the game does not see the pad meanwhile). */
+bool pokopia_mods_keyboard(const char *title, const char *initial, unsigned max_length, char *out, size_t room)
+{
+    if (atomic_load_explicit(&osk_active, memory_order_acquire) || !live_output.present)
+        return false;
+    PokopiaOsk osk;
+    pokopia_osk_init(&osk, title, max_length ? max_length : 64, 0);
+    snprintf(osk.text, sizeof osk.text, "%s", initial ? initial : "");
+    osk.length = (unsigned)strlen(osk.text);
+    uint8_t *pixels = NULL;
+    uint32_t width = 0;
+    bool bgra = false;
+    const uint32_t height = live_output.present->extent.height;
+    const uint32_t top = height * 360 / 2160, bottom = height * 1100 / 2160;
+    gfx_lock();
+    const VkResult ready = pokopia_live_present_keyboard_pixels(&live_output, top, bottom, &pixels, &width, &bgra);
+    uint64_t now_ms = stat_now_ns() / 1000000;
+    if (ready == VK_SUCCESS) {
+        pokopia_osk_draw(&osk, pixels, width, top, bottom, bgra, now_ms);
+        pokopia_live_present_keyboard_flush(&live_output);
+        live_output.keyboard_visible = true;
+    }
+    gfx_unlock();
+    if (ready != VK_SUCCESS)
+        return false;
+    fprintf(probe_log, "Mod keyboard: \"%s\"\n", title);
+    atomic_store_explicit(&osk_active, true, memory_order_release);
+    pthread_mutex_lock(&pad_mutex);
+    uint64_t previous = osk_pad.buttons;
+    pthread_mutex_unlock(&pad_mutex);
+    uint64_t blink = now_ms / 500;
+    const struct timespec frame_time = {0, 16000000};
+    PokopiaOskState state = POKOPIA_OSK_OPEN;
+    while (state == POKOPIA_OSK_OPEN) {
+        pthread_mutex_lock(&pad_mutex); /* the game's own pad reads fill osk_pad while the keyboard is up */
+        const HznHidPad pad = osk_pad;
+        pthread_mutex_unlock(&pad_mutex);
+        now_ms = stat_now_ns() / 1000000;
+        bool changed = false;
+        state = pokopia_osk_input(&osk, pad.buttons, previous, pad.lx, pad.ly, now_ms, &changed);
+        previous = pad.buttons;
+        if (now_ms / 500 != blink) {
+            blink = now_ms / 500;
+            changed = true;
+        }
+        if (changed) {
+            gfx_lock();
+            pokopia_osk_draw(&osk, pixels, width, top, bottom, bgra, now_ms);
+            pokopia_live_present_keyboard_flush(&live_output);
+            gfx_unlock();
+        }
+        nanosleep(&frame_time, NULL);
+    }
+    gfx_lock();
+    live_output.keyboard_visible = false;
+    gfx_unlock();
+    for (unsigned i = 0; i < 120; ++i) { /* the game gets the pad back once the closing buttons are up */
+        pthread_mutex_lock(&pad_mutex);
+        const uint64_t held = osk_pad.buttons;
+        pthread_mutex_unlock(&pad_mutex);
+        if (!held)
+            break;
+        nanosleep(&frame_time, NULL);
+    }
+    atomic_store_explicit(&osk_active, false, memory_order_release);
+    snprintf(out, room, "%s", osk.text);
+    fprintf(probe_log, "Mod keyboard: %s\n", state == POKOPIA_OSK_DONE ? "entered" : "cancelled");
     return state == POKOPIA_OSK_DONE;
 }
 #endif
@@ -8626,7 +8763,8 @@ int pokopia_guest_probe(FILE *log)
     /* 1.5.0: Modtopia mods (gfx-bridge/mods.c), once the game's modules are in memory and before any of its code runs:
      * game 3.0.0's main is built with their hook points */
     if (game_is_300()) {
-        pokopia_mods_start("3.0.0", NULL);
+        /* main's build id (the mappings' and mods' check): its 20 bytes, hex */
+        pokopia_mods_start("3.0.0", "24b7f2793553d9d274609fdd0db4b90f032c50db");
         fprintf(probe_log, "Mods: %u running of %u installed (mods-log.txt)\n", pokopia_mods_running(),
                 pokopia_mods_installed());
         fflush(probe_log);

@@ -56,13 +56,19 @@ def main():
         sys.exit("%s is not game %s's mappings" % (a.mappings, GAME))
     functions = mappings.get("functions", {})
     plan = modplan.Plan(game=GAME)
-    seen = set()
+    seen = {}
+    strength = {"observe": 1, "take_over": 2, "replace": 3}
 
     def add(module, offset, kind, word):
-        if (module, offset) in seen:
-            return  # one stop serves every mod at an address (Modtopia makes them agree on the word)
-        seen.add((module, offset))
-        plan.points.append(modplan.Point(len(plan.points) + 1, module, offset, kind, word))
+        # one stop serves every mod at an address (Modtopia makes them agree on the word): the strongest kind asked for
+        point = seen.get((module, offset))
+        if point:
+            if strength[kind] > strength[point.kind]:
+                point.kind = kind
+            return
+        point = modplan.Point(len(plan.points) + 1, module, offset, kind, word)
+        seen[(module, offset)] = point
+        plan.points.append(point)
 
     # every mapped function's entry: replace (the strongest kind; an entry stop serves take_over and observe too)
     for name, f in functions.items():
