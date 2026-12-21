@@ -634,14 +634,11 @@ static void menu_change(PokopiaMenu *menu, int step)
                 pokopia_lsfg_missing = false;
         }
         break;
-    case POKOPIA_MENU_MODS: /* A or Right: import .pkmod files from a USB drive, or say where to put them */
+    case POKOPIA_MENU_MODS: /* A or Right: the Mods page (its list, Import, and each mod's settings) */
         if (step > 0) {
-            char message[300];
-            const int imported = pokopia_mods_import(message, sizeof message);
-            menu->notice = true;
-            snprintf(menu->notice_title, sizeof menu->notice_title, "%s",
-                     imported > 0 ? "Mods imported" : imported < 0 ? "Mods not imported" : "Import mods");
-            snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
+            menu->mods = true;
+            menu->mods_row = menu->mods_scroll = 0;
+            menu->mods_settings = menu->setting_row = menu->setting_scroll = 0;
         }
         break;
     case POKOPIA_MENU_UPDATES:
@@ -753,6 +750,153 @@ static void disc(const Canvas *c, int cx, int cy, int r, Color color)
         }
 }
 
+/* --- 1.5.0: the Mods page. Its rows: Import, Restart (while a change waits for it), then the mods the loader found. */
+enum { MODS_ROW_IMPORT = -1, MODS_ROW_RESTART = -2 };
+enum { MODS_VISIBLE = 12, SETTINGS_VISIBLE = 12 };
+
+static unsigned mods_rows(int *kinds, unsigned room)
+{
+    unsigned n = 0;
+    kinds[n++] = MODS_ROW_IMPORT;
+    if (pokopia_mods_restart_pending())
+        kinds[n++] = MODS_ROW_RESTART;
+    const unsigned mods = pokopia_mods_list_count();
+    for (unsigned i = 0; i < mods && n < room; ++i)
+        kinds[n++] = (int)i;
+    return n;
+}
+
+static unsigned mods_setting_count(unsigned mod)
+{
+    PokopiaModRow row;
+    return pokopia_mods_list_row(mod, &row) ? row.settings : 0;
+}
+
+/* keeps the selection in view */
+static void follow(unsigned row, unsigned *scroll, unsigned visible)
+{
+    if (row < *scroll)
+        *scroll = row;
+    else if (row >= *scroll + visible)
+        *scroll = row - visible + 1;
+}
+
+static void ask(PokopiaMenu *menu, const char *title, const char *text)
+{
+    menu->notice = true;
+    snprintf(menu->notice_title, sizeof menu->notice_title, "%s", title);
+    snprintf(menu->notice_text, sizeof menu->notice_text, "%s", text);
+}
+
+static PokopiaMenuState mods_page_input(PokopiaMenu *menu, uint64_t buttons, uint64_t pressed, int lx, int ly,
+                                        uint64_t now_ms, bool *changed)
+{
+    if (pressed & (POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
+        return POKOPIA_MENU_CLOSED;
+    const bool in_settings = menu->mods_settings > 0;
+    const unsigned mod = menu->mods_settings - 1;
+    if (pressed & POKOPIA_OSK_B) {
+        if (in_settings)
+            menu->mods_settings = 0;
+        else
+            menu->mods = false;
+        menu->next_repeat_ms = now_ms + 380;
+        *changed = true;
+        return POKOPIA_MENU_OPEN;
+    }
+    static int kinds[512];
+    const unsigned count = in_settings ? mods_setting_count(mod) : mods_rows(kinds, 512);
+    unsigned *row = in_settings ? &menu->setting_row : &menu->mods_row;
+    unsigned *scroll = in_settings ? &menu->setting_scroll : &menu->mods_scroll;
+    if (*row >= count)
+        *row = count ? count - 1 : 0;
+    int dx = 0, dy = 0;
+    if ((buttons & POKOPIA_OSK_LEFT) || lx < -16000)
+        dx = -1;
+    else if ((buttons & POKOPIA_OSK_RIGHT) || lx > 16000)
+        dx = 1;
+    if ((buttons & POKOPIA_OSK_UP) || ly > 16000)
+        dy = -1;
+    else if ((buttons & POKOPIA_OSK_DOWN) || ly < -16000)
+        dy = 1;
+    if ((dx || dy) && count) {
+        const bool fresh = dx != menu->held_dx || dy != menu->held_dy;
+        if (fresh || now_ms >= menu->next_repeat_ms) {
+            if (dy)
+                *row = (*row + count + (unsigned)dy) % count;
+            else if (in_settings)
+                pokopia_mods_setting_change(mod, *row, dx);
+            menu->next_repeat_ms = now_ms + (fresh ? 380 : (dy ? 120 : 250));
+            *changed = true;
+        }
+    }
+    menu->held_dx = dx;
+    menu->held_dy = dy;
+    follow(*row, scroll, in_settings ? SETTINGS_VISIBLE : MODS_VISIBLE);
+    if (!count || !(pressed & (POKOPIA_OSK_A | POKOPIA_OSK_X | POKOPIA_OSK_Y)))
+        return POKOPIA_MENU_OPEN;
+    *changed = true;
+    if (in_settings) {
+        if (pressed & POKOPIA_OSK_A)
+            pokopia_mods_setting_change(mod, *row, 0);
+        return POKOPIA_MENU_OPEN;
+    }
+    const int kind = kinds[*row];
+    if (kind == MODS_ROW_IMPORT) {
+        if (pressed & POKOPIA_OSK_A) {
+            char message[300];
+            const int imported = pokopia_mods_import(message, sizeof message);
+            ask(menu, imported > 0 ? "Mods imported" : imported < 0 ? "Mods not imported" : "Import mods", message);
+        }
+        return POKOPIA_MENU_OPEN;
+    }
+    if (kind == MODS_ROW_RESTART) {
+        if (pressed & POKOPIA_OSK_A) {
+            const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS,
+                       ps = menu->values.prompts == POKOPIA_PROMPTS_PLAYSTATION;
+            char text[300];
+            snprintf(text, sizeof text,
+                     "The game closes and starts again with your mod changes. Save in the game first: unsaved "
+                     "progress is lost. %s restarts, any other button cancels.",
+                     ps ? (cross ? "Cross" : "Circle") : "A");
+            ask(menu, "Restart the game?", text);
+            menu->ask_relaunch = true;
+        }
+        return POKOPIA_MENU_OPEN;
+    }
+    PokopiaModRow info;
+    if (!pokopia_mods_list_row((unsigned)kind, &info))
+        return POKOPIA_MENU_OPEN;
+    if (pressed & POKOPIA_OSK_Y) { /* Square (Switch Y, the left button): what it is, and why it is off */
+        char title[90];
+        snprintf(title, sizeof title, "%s %s", info.name, info.version);
+        ask(menu, title, *info.detail ? info.detail : "No description.");
+    } else if (pressed & POKOPIA_OSK_X) { /* Triangle (Switch X, the top button): its settings */
+        if (info.settings) {
+            menu->mods_settings = (unsigned)kind + 1;
+            menu->setting_row = menu->setting_scroll = 0;
+        } else {
+            ask(menu, info.name, "This mod has no settings.");
+        }
+    } else if (info.new_code) {
+        const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS,
+                   ps = menu->values.prompts == POKOPIA_PROMPTS_PLAYSTATION;
+        char text[300];
+        snprintf(text, sizeof text,
+                 "%s runs its own code inside the game, with the game's access to your saves and the network. Only "
+                 "allow mods you trust. %s allows it, any other button cancels.",
+                 info.name, ps ? (cross ? "Cross" : "Circle") : "A");
+        ask(menu, "Allow this mod's code?", text);
+        menu->ask_allow = true;
+        menu->ask_mod = (unsigned)kind;
+    } else {
+        char message[200];
+        if (!pokopia_mods_list_switch((unsigned)kind, message, sizeof message))
+            ask(menu, info.name, message);
+    }
+    return POKOPIA_MENU_OPEN;
+}
+
 PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_t previous, int lx, int ly,
                                     uint64_t now_ms, bool *changed)
 {
@@ -769,13 +913,28 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
             *changed = true;
             return POKOPIA_MENU_RESTART_SETUP;
         }
+        if (menu->ask_relaunch && (pressed & POKOPIA_OSK_A)) {
+            menu->notice = menu->ask_relaunch = false;
+            *changed = true;
+            return POKOPIA_MENU_RESTART;
+        }
+        if (menu->ask_allow && (pressed & POKOPIA_OSK_A)) {
+            menu->notice = menu->ask_allow = false;
+            if (!pokopia_mods_list_allow(menu->ask_mod))
+                ask(menu, "Mods", "The mod's code could not be allowed.");
+            menu->next_repeat_ms = now_ms + 380;
+            *changed = true;
+            return POKOPIA_MENU_OPEN;
+        }
         if (pressed || (pushed && !was_pushed)) {
-            menu->notice = menu->ask_restart = false;
+            menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = false;
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
         return POKOPIA_MENU_OPEN;
     }
+    if (menu->mods)
+        return mods_page_input(menu, buttons, pressed, lx, ly, now_ms, changed);
     if (menu->updates) {
         /* The Updates page: Up/Down scroll the notes, A or B goes back, OPTIONS or the touch pad close. */
         if (pressed & (POKOPIA_OSK_PLUS | POKOPIA_OSK_MINUS))
@@ -1014,6 +1173,175 @@ static void updates_page_draw(const PokopiaMenu *menu, const Canvas *c, float s,
         draw_text(c, lx, legend_y + (int)(18 * s), "Up/Down  Scroll", 0.55f * s, ink);
 }
 
+/* Word-wrapped text from (x, y), at most lines lines of room pixels; returns how many it drew. */
+static int draw_wrapped(const Canvas *c, int x, int y, int room, int line_h, const char *text, float scale, Color color,
+                        int lines)
+{
+    const char *p = text;
+    int i = 0;
+    for (; i < lines && *p; ++i) {
+        char line[300];
+        size_t n = 0, cut = 0;
+        while (p[n] && n + 1 < sizeof line) {
+            line[n] = p[n];
+            line[n + 1] = '\0';
+            if (text_width(line, scale) > room)
+                break;
+            if (p[n] == ' ')
+                cut = n;
+            ++n;
+        }
+        if (p[n] && cut)
+            n = cut;
+        memcpy(line, p, n);
+        line[n] = '\0';
+        draw_text(c, x, y + i * line_h, line, scale, color);
+        p += n;
+        while (*p == ' ')
+            ++p;
+    }
+    return i;
+}
+
+/* 1.5.0: Port settings > Game > Mods: the list (Import, Restart, the mods) or one mod's settings; the selected row's
+ * description below; drawn below the header band, panel already filled. */
+static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, int border, int head)
+{
+    const Color ink = {52, 54, 64}, muted = {110, 114, 126}, row_bg = {247, 248, 250}, select = {0, 168, 255},
+                value_bg = {228, 231, 238}, green = {38, 140, 80}, orange = {200, 110, 20}, red = {190, 50, 40},
+                action_bg = {48, 112, 232}, white = {255, 255, 255}, box = {236, 238, 243};
+    const int width = (int)c->width, height = (int)c->height;
+    const int x = (int)(60 * s), w = width - 2 * x, row_h = (int)(96 * s), gap = (int)(12 * s), radius = (int)(16 * s);
+    const bool in_settings = menu->mods_settings > 0;
+    const unsigned mod = menu->mods_settings - 1;
+    static int kinds[512];
+    const unsigned count = in_settings ? mods_setting_count(mod) : mods_rows(kinds, 512);
+    const unsigned row = in_settings ? menu->setting_row : menu->mods_row;
+    const unsigned visible = in_settings ? SETTINGS_VISIBLE : MODS_VISIBLE;
+    const unsigned first = in_settings ? menu->setting_scroll : menu->mods_scroll;
+    int y = border + head + (int)(40 * s);
+    const char *detail = "";
+    char detail_buffer[300];
+    for (unsigned i = first; i < count && i < first + visible; ++i, y += row_h + gap) {
+        const bool selected = i == row;
+        if (selected)
+            round_rect(c, x - (int)(8 * s), y - (int)(8 * s), w + (int)(16 * s), row_h + (int)(16 * s),
+                       radius + (int)(8 * s), select);
+        round_rect(c, x, y, w, row_h, radius, row_bg);
+        const int vw = (int)(420 * s), vx = x + w - vw - (int)(24 * s), vy = y + (int)(14 * s), vh = row_h - (int)(28 * s);
+        const int text_y = y + row_h / 2 + (int)(20 * s);
+        char label[96], value[96];
+        Color value_ink = ink;
+        bool arrows = false, button = false;
+        if (in_settings) {
+            int kind = 0;
+            bool restart = false;
+            if (!pokopia_mods_setting_row(mod, i, label, sizeof label, value, sizeof value, &kind, &restart))
+                continue;
+            arrows = kind == 1 || kind == 2 || kind == 3;
+            button = kind == 6;
+            if (selected) {
+                snprintf(detail_buffer, sizeof detail_buffer, "%s%s", pokopia_mods_setting_description(mod, i),
+                         restart ? "  (Applies after restarting the game.)" : "");
+                detail = detail_buffer;
+            }
+        } else if (kinds[i] == MODS_ROW_IMPORT) {
+            snprintf(label, sizeof label, "Import mods from USB");
+            snprintf(value, sizeof value, "Import");
+            if (selected)
+                detail = "Copies .pkmod files from a USB drive (its top folder, Pokopia or Pokopia/mods) into the "
+                         "game's mods folder, /data/pokopia/mods. You can also copy them there with FTP.";
+        } else if (kinds[i] == MODS_ROW_RESTART) {
+            snprintf(label, sizeof label, "Restart the game to apply changes");
+            snprintf(value, sizeof value, "Restart");
+            value_ink = orange;
+            if (selected)
+                detail = "Mods are switched on and off when the game starts.";
+        } else {
+            PokopiaModRow info;
+            if (!pokopia_mods_list_row((unsigned)kinds[i], &info))
+                continue;
+            snprintf(label, sizeof label, "%s", info.name);
+            snprintf(value, sizeof value, "%s", info.status);
+            value_ink = !strcmp(info.status, "On")              ? green
+                        : !strcmp(info.status, "Needs your OK") ? orange
+                        : !strcmp(info.status, "Error")         ? red
+                        : !strcmp(info.status, "Off")           ? muted
+                                                                : ink;
+            const int lw = text_width(label, 0.66f * s);
+            draw_text(c, x + (int)(36 * s) + lw + (int)(20 * s), text_y, info.version, 0.48f * s, muted);
+            if (selected) {
+                snprintf(detail_buffer, sizeof detail_buffer, "%s", *info.detail ? info.detail : "No description.");
+                detail = detail_buffer;
+            }
+        }
+        /* a long label stops short of the value */
+        while (strlen(label) > 3 && x + (int)(36 * s) + text_width(label, 0.66f * s) > vx - (int)(24 * s))
+            memcpy(label + strlen(label) - 4, "...", 4);
+        draw_text(c, x + (int)(36 * s), text_y, label, 0.66f * s, ink);
+        round_rect(c, vx, vy, vw, vh, (int)(12 * s), button ? action_bg : value_bg);
+        /* a long value (text) keeps its start */
+        char shown[40];
+        snprintf(shown, sizeof shown, "%s", value);
+        while (strlen(shown) > 3 && text_width(shown, 0.6f * s) > vw - (int)(80 * s))
+            memcpy(shown + strlen(shown) - 4, "...", 4);
+        draw_text(c, vx + (vw - text_width(shown, 0.6f * s)) / 2, vy + vh / 2 + (int)(19 * s), shown, 0.6f * s,
+                  button ? white : value_ink);
+        if (selected && arrows) {
+            draw_text(c, vx + (int)(18 * s), vy + vh / 2 + (int)(19 * s), "<", 0.6f * s, value_ink);
+            draw_text(c, vx + vw - (int)(18 * s) - text_width(">", 0.6f * s), vy + vh / 2 + (int)(19 * s), ">",
+                      0.6f * s, value_ink);
+        }
+    }
+    if (first > 0)
+        draw_text(c, x + w - text_width("More above", 0.45f * s), border + head + (int)(28 * s), "More above", 0.45f * s,
+                  muted);
+    const int list_end = border + head + (int)(40 * s) + (int)visible * (row_h + gap);
+    if (first + visible < count)
+        draw_text(c, x + w - text_width("More below", 0.45f * s), list_end + (int)(6 * s), "More below", 0.45f * s,
+                  muted);
+    if (!in_settings && count == 1)
+        draw_wrapped(c, x + (int)(20 * s), border + head + (int)(40 * s) + row_h + gap + (int)(60 * s), w - (int)(40 * s),
+                     (int)(56 * s),
+                     "No mods yet. Get .pkmod files for game 3.0.0 (the Modtopia mod hub has them), put them on a USB "
+                     "drive and choose Import, or copy them to /data/pokopia/mods with FTP.",
+                     0.56f * s, ink, 4);
+
+    /* the selected row's description */
+    const int legend_y = height - border - (int)(60 * s), by = list_end + (int)(50 * s);
+    const int bh = legend_y - (int)(70 * s) - by;
+    if (*detail && bh > (int)(80 * s)) {
+        round_rect(c, x, by, w, bh, radius, box);
+        draw_wrapped(c, x + (int)(36 * s), by + (int)(62 * s), w - (int)(72 * s), (int)(54 * s), detail, 0.52f * s, ink,
+                     (bh - (int)(40 * s)) / (int)(54 * s));
+    }
+
+    /* Legend */
+    const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS;
+    const int icon_r = (int)(26 * s);
+    int lx = x;
+    const char *const a_label = in_settings ? "Change" : "Choose / switch";
+    button_icon(c, lx + icon_r, legend_y, icon_r, cross ? 'x' : 'o');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), a_label, 0.55f * s, ink);
+    lx += text_width(a_label, 0.55f * s) + (int)(50 * s);
+    button_icon(c, lx + icon_r, legend_y, icon_r, cross ? 'o' : 'x');
+    lx += 2 * icon_r + (int)(14 * s);
+    draw_text(c, lx, legend_y + (int)(18 * s), "Back", 0.55f * s, ink);
+    lx += text_width("Back", 0.55f * s) + (int)(50 * s);
+    if (!in_settings) {
+        button_icon(c, lx + icon_r, legend_y, icon_r, 't');
+        lx += 2 * icon_r + (int)(14 * s);
+        draw_text(c, lx, legend_y + (int)(18 * s), "Settings", 0.55f * s, ink);
+        lx += text_width("Settings", 0.55f * s) + (int)(50 * s);
+        button_icon(c, lx + icon_r, legend_y, icon_r, 's');
+        lx += 2 * icon_r + (int)(14 * s);
+        draw_text(c, lx, legend_y + (int)(18 * s), "About", 0.55f * s, ink);
+    } else {
+        draw_text(c, lx, legend_y + (int)(18 * s), "Left/Right  Change", 0.55f * s, ink);
+    }
+}
+
 void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width, unsigned height, bool bgra)
 {
     /* Laid out for a 1600-pixel-wide panel and scaled. */
@@ -1025,22 +1353,42 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     fill(&c, 0, 0, (int)width, (int)height, frame);
     const int border = (int)(6 * s) + 1, head = (int)(150 * s);
     fill(&c, border, border, (int)width - 2 * border, head, band);
-    draw_text(&c, (int)(60 * s), (int)(100 * s), menu->updates ? "Updates" : "Port settings", 0.9f * s, white);
+    char page_title[96] = "Port settings";
+    if (menu->updates) {
+        snprintf(page_title, sizeof page_title, "Updates");
+    } else if (menu->mods && menu->mods_settings) {
+        PokopiaModRow info;
+        snprintf(page_title, sizeof page_title, "%s",
+                 pokopia_mods_list_row(menu->mods_settings - 1, &info) ? info.name : "Mod settings");
+    } else if (menu->mods) {
+        snprintf(page_title, sizeof page_title, "Mods");
+    }
+    draw_text(&c, (int)(60 * s), (int)(100 * s), page_title, 0.9f * s, white);
     /* A render resolution change takes effect on the next start: say so while it differs. */
     const bool restart = menu->values.render_height != pokopia_render_height_running;
     char version_hint[64];
     snprintf(version_hint, sizeof version_hint, "Pokopia PS5 version %s", pokopia_port_version);
+    const bool mods_restart = menu->mods && pokopia_mods_restart_pending();
     const char *const hint = menu->updates ? version_hint
-                             : restart     ? "Render resolution applies after restarting the game"
-                                           : "PS5 port only - the game's own settings are unchanged";
+                             : mods_restart ? "Mod changes apply after restarting the game"
+                             : menu->mods   ? "Modtopia mods for Pokopia 3.0.0"
+                             : restart      ? "Render resolution applies after restarting the game"
+                                            : "PS5 port only - the game's own settings are unchanged";
     draw_text(&c, (int)width - (int)(60 * s) - text_width(hint, 0.45f * s), (int)(98 * s), hint, 0.45f * s,
-              restart && !menu->updates ? (Color){255, 214, 120} : (Color){190, 200, 240});
+              (restart && !menu->updates && !menu->mods) || mods_restart ? (Color){255, 214, 120}
+                                                                         : (Color){190, 200, 240});
     fill(&c, border, border + head, (int)width - 2 * border, (int)height - 2 * border - head, panel);
     if (menu->updates) {
         updates_page_draw(menu, &c, s, border, head);
         return;
     }
+    if (menu->mods) {
+        mods_page_draw(menu, &c, s, border, head);
+        if (!menu->notice)
+            return;
+    }
 
+    if (!menu->mods) {
     static const char *const labels[POKOPIA_MENU_ROWS] = {
         "FPS counter", "Debug info", "Button prompts", "Confirm button", "Controller speaker", "Vibration",
         "Frame rate cap", "Frame generation",
@@ -1126,13 +1474,14 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     lx += text_width("Close", 0.55f * s) + (int)(60 * s);
     draw_text(&c, lx, legend_y + (int)(18 * s), "Left/Right  Change    Up/Down  Select    L1/R1  Tabs", 0.55f * s,
               ink);
+    } /* !menu->mods */
 
     if (menu->notice) {
         /* Pop-up over the middle of the panel; 1.5.0: taller for a long message (the import directions), up to six lines */
         const int bw = (int)(1180 * s), room = bw - (int)(80 * s);
-        const int text_lines = menu->ask_restart ? 4 : (text_width(menu->notice_text, 0.62f * s) + room - 1) / room + 1;
+        const int text_lines = (menu->ask_restart || menu->ask_allow || menu->ask_relaunch) ? 4 : (text_width(menu->notice_text, 0.62f * s) + room - 1) / room + 1;
         const int shown_lines = text_lines < 3 ? 3 : text_lines > 6 ? 6 : text_lines;
-        const int bh = (int)((430 + 70 * (menu->ask_restart ? 0 : shown_lines - 3)) * s);
+        const int bh = (int)((430 + 70 * ((menu->ask_restart || menu->ask_allow || menu->ask_relaunch) ? 0 : shown_lines - 3)) * s);
         const int bx = ((int)width - bw) / 2, by = ((int)height - bh) / 2;
         round_rect(&c, bx - (int)(8 * s), by - (int)(8 * s), bw + (int)(16 * s), bh + (int)(16 * s), (int)(30 * s), frame);
         round_rect(&c, bx, by, bw, bh, (int)(24 * s), row_bg);
@@ -1142,7 +1491,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, bx + (bw - text_width(title, 0.8f * s)) / 2, by + (int)(76 * s), title, 0.8f * s, white);
         /* the message, word-wrapped (four lines for a question, which has no "press any button" line) */
         const char *p = menu->notice_text;
-        for (int i = 0; i < (menu->ask_restart ? 4 : shown_lines) && *p; ++i) {
+        for (int i = 0; i < ((menu->ask_restart || menu->ask_allow || menu->ask_relaunch) ? 4 : shown_lines) && *p; ++i) {
             char line[300];
             size_t n = 0, cut = 0;
             while (p[n] && n + 1 < sizeof line) {
@@ -1163,7 +1512,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
             while (*p == ' ')
                 ++p;
         }
-        const char *const dismiss = menu->ask_restart ? "" : "Press any button to continue";
+        const char *const dismiss = (menu->ask_restart || menu->ask_allow || menu->ask_relaunch) ? "" : "Press any button to continue";
         draw_text(&c, bx + (bw - text_width(dismiss, 0.5f * s)) / 2, by + bh - (int)(40 * s), dismiss, 0.5f * s, muted);
     }
 }

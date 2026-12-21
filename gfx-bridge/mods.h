@@ -53,4 +53,32 @@ int pokopia_mods_import(char *message, size_t room);
 unsigned pokopia_mods_installed(void);
 unsigned pokopia_mods_running(void);
 
+/* --- Port settings > Game > Mods: the Mods page (osk.c). Rows are the mods the loader found at this start, in its order.
+ * Calls from the menu's thread; setting changes reach a running mod on the game's thread at its next frame. --- */
+typedef struct {
+    char name[64], version[24];
+    char status[32];   /* On, Off, Needs your OK, Not for this game, Error, On next start, Off next start */
+    char detail[300];  /* the description, then why it is off or broken */
+    bool on;           /* the player's switch */
+    bool new_code;     /* held: its code was not allowed yet */
+    unsigned settings; /* how many settings it shows */
+} PokopiaModRow;
+unsigned pokopia_mods_list_count(void);
+bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row);
+/* Switches a mod on or off (from the next start). message says what happened; true when it changed. */
+bool pokopia_mods_list_switch(unsigned i, char *message, size_t room);
+/* Allows a held mod's new code and switches it on (from the next start). */
+bool pokopia_mods_list_allow(unsigned i);
+/* A switch or allowed code differs from what runs now: the game needs a restart to apply it. */
+bool pokopia_mods_restart_pending(void);
+/* A mod's settings: label and value as shown; kind is 1 bool, 2 number, 3 choice, 4 text, 5 key, 6 button. */
+bool pokopia_mods_setting_row(unsigned mod, unsigned i, char *label, size_t label_room, char *value, size_t value_room,
+                              int *kind, bool *restart);
+/* Left (-1), Right (+1), or A (0: a bool flips, a choice moves on, a button is pressed, text opens the keyboard). */
+void pokopia_mods_setting_change(unsigned mod, unsigned i, int step);
+/* A setting's description (for the line under the list), "" when none. */
+const char *pokopia_mods_setting_description(unsigned mod, unsigned i);
+/* Restarts the game (the title starts again); false when it could not. */
+bool pokopia_mods_relaunch(void);
+
 #endif

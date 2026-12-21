@@ -71,10 +71,19 @@ typedef struct {
     bool updates;      /* the Updates page is showing (A on Updates); B goes back to the list */
     unsigned scroll;   /* the Updates page's first line of notes */
     bool ask_restart;  /* the pop-up asks to restart into the setup screen (Game files): confirm restarts */
+    /* 1.5.0: the Mods page (A on Mods): its list (mods_row, mods_scroll), or one mod's settings (mods_settings: the mod
+     * + 1, 0 for the list). B goes back. */
+    bool mods;
+    unsigned mods_row, mods_scroll;
+    unsigned mods_settings, setting_row, setting_scroll;
+    bool ask_allow;    /* the pop-up asks to allow mod ask_mod's code: confirm allows it */
+    bool ask_relaunch; /* the pop-up asks to restart the game (mods' changes): confirm restarts */
+    unsigned ask_mod;
 } PokopiaMenu;
 
 /* RESTART_SETUP: the player chose Game files > restart: save the settings, then restart into the setup screen. */
-typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED, POKOPIA_MENU_RESTART_SETUP } PokopiaMenuState;
+/* 1.5.0: RESTART: the player chose to restart the game (the Mods page): save the settings, then restart it. */
+typedef enum { POKOPIA_MENU_OPEN, POKOPIA_MENU_CLOSED, POKOPIA_MENU_RESTART_SETUP, POKOPIA_MENU_RESTART } PokopiaMenuState;
 /* The version of the game files in use ("2.0.1", "3.0.0"), set by the store title after the game loads; NULL in a
  * full title, which has no setup screen (the Game files row then does nothing). */
 extern const char *pokopia_game_files_version;

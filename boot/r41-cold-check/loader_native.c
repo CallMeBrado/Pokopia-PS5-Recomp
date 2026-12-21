@@ -464,7 +464,7 @@ static void port_menu_pad(HznHidPad *pad)
             apply_port_settings(&port_menu.values);
             atomic_store_explicit(&menu_dirty, true, memory_order_release);
         }
-        if (state == POKOPIA_MENU_CLOSED || state == POKOPIA_MENU_RESTART_SETUP) {
+        if (state == POKOPIA_MENU_CLOSED || state == POKOPIA_MENU_RESTART_SETUP || state == POKOPIA_MENU_RESTART) {
             menu_open = false;
             menu_release_wait = true;
             const bool saved = pokopia_settings_save(&pokopia_settings, PORT_SETTINGS_PATH);
@@ -485,6 +485,13 @@ static void port_menu_pad(HznHidPad *pad)
                 __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
             }
 #endif
+            if (state == POKOPIA_MENU_RESTART) { /* 1.5.0: the Mods page: restart with the mods' changes */
+                const bool restarting = pokopia_mods_relaunch();
+                fprintf(probe_log, "Mods: restart %s\n", restarting ? "requested" : "failed");
+                snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s",
+                         restarting ? "Restarting..." : "Close Pokopia and start it again to apply your mod changes.");
+                __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+            }
         }
     }
     if (menu_release_wait && !menu_open && !pad->buttons)

@@ -7,6 +7,7 @@
 #include "https.h"
 #include "mods_draw.h"
 #include "romfs.h"
+#include "setup_web.h" /* pokopia_setup_relaunch */
 #include "telemetry.h" /* pokopia_notice_text */
 #ifdef __PROSPERO__
 #include "save_profile.h" /* pokopia_save_root */
@@ -41,6 +42,9 @@ static MtLoader *loader;
 static FILE *mods_log;
 static unsigned running_count;
 static bool data_mods; /* game files come from mods */
+static unsigned char *start_on; /* each mod's switch at this start (the Mods page: "on next start") */
+static unsigned char *allowed;  /* each mod whose new code the player allowed in this run */
+static bool code_allowed;       /* the player allowed new code in this run: it runs after a restart */
 
 /* The stops game 3.0.0's main is built with (ps5/build/mod-sites.py): address, what it serves (observe 1 < take over 2 <
  * replace 3) and whether it is the mods' alone. Every mapped function has one, so the game reaches them all the time: the
@@ -383,7 +387,7 @@ static int be_net_request(void *user, const char *method, const char *url, const
 static pthread_mutex_t question_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool pending, open;
-    char title[64], message[200];
+    char title[64], message[208];
     void (*done)(void *token, int ok, const char *text);
     void *token;
     bool quit; /* the game's own "quit?" (request_quit), not a mod's */
@@ -794,6 +798,328 @@ void pokopia_mods_pad(HznHidPad *pad)
 
 /* --- the game's side ----------------------------------------------------------------------------------------------- */
 
+/* --- code the player has not allowed yet: held this run, and asked about once the game shows (Yes allows it and
+ * restarts, No switches those mods off; the Mods page can switch them on again, which asks again) --- */
+static bool held_new_code(const MtModInfo *m)
+{
+    return m && (m->flags & MT_MOD_NEW_CODE) && (m->flags & MT_MOD_HELD) && m->enabled;
+}
+
+static void new_code_answer(void *token, int ok, const char *text)
+{
+    (void)token, (void)text;
+    for (int i = 0; i < mt_loader_count(loader); ++i) {
+        const MtModInfo *m = mt_loader_info(loader, i);
+        if (!held_new_code(m))
+            continue;
+        if (ok)
+            mt_loader_trust_mod(loader, m->id);
+        else
+            mt_loader_set_enabled(loader, m->id, 0);
+    }
+    log_line("New mod code %s", ok ? "allowed: restarting" : "not allowed: those mods are switched off");
+    if (ok) {
+        code_allowed = true;
+        if (!pokopia_mods_relaunch()) {
+            snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "Close Pokopia and start it again to run the mods.");
+            __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+        }
+    }
+}
+
+static void ask_new_code(void)
+{
+    char names[120] = "";
+    int held = 0;
+    for (int i = 0; i < mt_loader_count(loader); ++i) {
+        const MtModInfo *m = mt_loader_info(loader, i);
+        if (!held_new_code(m))
+            continue;
+        const size_t at = strlen(names);
+        if (held < 3)
+            snprintf(names + at, sizeof names - at, "%s%s", held ? ", " : "", m->name);
+        ++held;
+    }
+    if (!held)
+        return;
+    if (held > 3) {
+        const size_t at = strlen(names);
+        snprintf(names + at, sizeof names - at, " and %d more", held - 3);
+    }
+    log_line("New mod code, not allowed yet: %s", names);
+    pthread_mutex_lock(&question_lock);
+    if (!question.pending) {
+        question.pending = true;
+        snprintf(question.title, sizeof question.title, "Allow mod code?");
+        snprintf(question.message, sizeof question.message,
+                 "%s run%s code inside the game. Only allow mods you trust. Yes allows %s and restarts the game; No "
+                 "switches %s off.",
+                 names, held == 1 ? "s" : "", held == 1 ? "it" : "them", held == 1 ? "it" : "them");
+        question.done = new_code_answer;
+        question.token = NULL;
+        question.quit = false;
+    }
+    pthread_mutex_unlock(&question_lock);
+}
+
+bool pokopia_mods_relaunch(void)
+{
+    return pokopia_setup_relaunch();
+}
+
+/* --- the Mods page --- */
+unsigned pokopia_mods_list_count(void)
+{
+    return loader ? (unsigned)mt_loader_count(loader) : 0;
+}
+
+static bool on_now(const MtModInfo *m)
+{
+    return m->started || (m->state == MT_STATE_OK && m->load_index >= 0);
+}
+
+bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row)
+{
+    const MtModInfo *m = loader ? mt_loader_info(loader, (int)i) : NULL;
+    if (!m)
+        return false;
+    memset(row, 0, sizeof *row);
+    snprintf(row->name, sizeof row->name, "%s", m->name && *m->name ? m->name : m->id);
+    snprintf(row->version, sizeof row->version, "%s", m->version ? m->version : "");
+    row->on = m->enabled != 0;
+    row->new_code = held_new_code(m) && !(allowed && allowed[i]);
+    const bool was_on = start_on ? start_on[i] != 0 : row->on;
+    const char *status;
+    if (row->new_code)
+        status = "Needs your OK";
+    else if (allowed && allowed[i] && row->on)
+        status = "On next start";
+    else if (row->on != was_on)
+        status = row->on ? "On next start" : "Off next start";
+    else if (m->state == MT_STATE_ERROR)
+        status = "Error";
+    else if (on_now(m))
+        status = "On";
+    else if (!row->on)
+        status = "Off";
+    else
+        status = "Not loaded";
+    snprintf(row->status, sizeof row->status, "%s", status);
+    snprintf(row->detail, sizeof row->detail, "%s%s%s", m->description ? m->description : "",
+             m->message && *m->message ? "  " : "", m->message ? m->message : "");
+    const int n = mt_setting_count(loader, (int)i);
+    for (int k = 0; k < n; ++k) {
+        const MtSettingInfo *info = mt_setting_info(loader, (int)i, k);
+        if (info && !info->hidden && info->type != MT_SET_KEY)
+            ++row->settings;
+    }
+    return true;
+}
+
+bool pokopia_mods_list_switch(unsigned i, char *message, size_t room)
+{
+    const MtModInfo *m = loader ? mt_loader_info(loader, (int)i) : NULL;
+    if (!m)
+        return false;
+    const int on = !m->enabled;
+    const char *name = m->name && *m->name ? m->name : m->id;
+    const int r = mt_loader_set_enabled(loader, m->id, on);
+    if (r == MT_ERR_STATE) {
+        const int other = mt_loader_blocker(loader, m->id);
+        const MtModInfo *b = other >= 0 ? mt_loader_info(loader, other) : NULL;
+        snprintf(message, room, "%s can't run with %s. Switch %s off first.", name, b ? b->name : "another mod",
+                 b ? b->name : "it");
+        return false;
+    }
+    if (r != MT_OK) {
+        snprintf(message, room, "The mods list could not be saved.");
+        return false;
+    }
+    log_line("Mods page: %s switched %s", m->id, on ? "on" : "off");
+    snprintf(message, room, "%s is %s from the next start.", name, on ? "on" : "off");
+    return true;
+}
+
+bool pokopia_mods_list_allow(unsigned i)
+{
+    const MtModInfo *m = loader ? mt_loader_info(loader, (int)i) : NULL;
+    if (!m || mt_loader_trust_mod(loader, m->id) != MT_OK)
+        return false;
+    mt_loader_set_enabled(loader, m->id, 1);
+    code_allowed = true;
+    if (allowed)
+        allowed[i] = 1;
+    log_line("Mods page: %s's code allowed", m->id);
+    return true;
+}
+
+bool pokopia_mods_restart_pending(void)
+{
+    if (code_allowed)
+        return true;
+    for (unsigned i = 0; i < pokopia_mods_list_count(); ++i) {
+        const MtModInfo *m = mt_loader_info(loader, (int)i);
+        if (m && start_on && (m->enabled != 0) != (start_on[i] != 0))
+            return true;
+    }
+    return false;
+}
+
+/* the i-th setting a menu shows (hidden ones left out): the loader's index, -1 when none */
+static int shown_setting(unsigned mod, unsigned i)
+{
+    const int n = loader ? mt_setting_count(loader, (int)mod) : 0;
+    for (int k = 0; k < n; ++k) {
+        const MtSettingInfo *info = mt_setting_info(loader, (int)mod, k);
+        if (info && !info->hidden && info->type != MT_SET_KEY && i-- == 0) /* keys: a keyboard's, not a controller's */
+            return k;
+    }
+    return -1;
+}
+
+bool pokopia_mods_setting_row(unsigned mod, unsigned i, char *label, size_t label_room, char *value, size_t value_room,
+                              int *kind, bool *restart)
+{
+    const int k = shown_setting(mod, i);
+    const MtSettingInfo *info = k >= 0 ? mt_setting_info(loader, (int)mod, k) : NULL;
+    if (!info)
+        return false;
+    snprintf(label, label_room, "%s", info->label && *info->label ? info->label : info->key);
+    value[0] = '\0';
+    if (info->type != MT_SET_ACTION)
+        mt_setting_get_text(loader, (int)mod, k, value, value_room);
+    else
+        snprintf(value, value_room, "Press");
+    *kind = info->type;
+    *restart = info->restart != 0;
+    return true;
+}
+
+const char *pokopia_mods_setting_description(unsigned mod, unsigned i)
+{
+    const int k = shown_setting(mod, i);
+    const MtSettingInfo *info = k >= 0 ? mt_setting_info(loader, (int)mod, k) : NULL;
+    return info && info->description ? info->description : "";
+}
+
+/* Changes reach a running mod on the game's thread (its on_config_changed runs there): queued for its next frame. */
+typedef struct {
+    int mod, setting;
+    bool text;
+    double number;
+    char value[256];
+} SettingChange;
+static pthread_mutex_t change_lock = PTHREAD_MUTEX_INITIALIZER;
+static SettingChange changes[16];
+static unsigned change_count;
+
+static void apply_change(const SettingChange *c)
+{
+    if (c->text)
+        mt_setting_set_text(loader, c->mod, c->setting, c->value);
+    else
+        mt_setting_set_number(loader, c->mod, c->setting, c->number);
+}
+
+static void queue_change(const SettingChange *c)
+{
+    if (!pokopia_mods_active) { /* no mod code runs: nothing to tell */
+        apply_change(c);
+        return;
+    }
+    pthread_mutex_lock(&change_lock);
+    if (change_count < sizeof changes / sizeof changes[0])
+        changes[change_count++] = *c;
+    pthread_mutex_unlock(&change_lock);
+}
+
+static void apply_changes(void)
+{
+    if (!__atomic_load_n(&change_count, __ATOMIC_ACQUIRE))
+        return;
+    SettingChange taken[16];
+    pthread_mutex_lock(&change_lock);
+    const unsigned n = change_count;
+    memcpy(taken, changes, n * sizeof *taken);
+    change_count = 0;
+    pthread_mutex_unlock(&change_lock);
+    for (unsigned i = 0; i < n; ++i)
+        apply_change(&taken[i]);
+}
+
+typedef struct {
+    int mod, setting;
+    char title[96], initial[256];
+} SettingText;
+
+static void *setting_text_thread(void *arg)
+{
+    SettingText *job = arg;
+    char text[256] = "";
+    if (pokopia_mods_keyboard(job->title, job->initial, 255, text, sizeof text)) {
+        SettingChange c = {.mod = job->mod, .setting = job->setting, .text = true};
+        snprintf(c.value, sizeof c.value, "%s", text);
+        queue_change(&c);
+    }
+    free(job);
+    return NULL;
+}
+
+void pokopia_mods_setting_change(unsigned mod, unsigned i, int step)
+{
+    const int k = shown_setting(mod, i);
+    const MtSettingInfo *info = k >= 0 ? mt_setting_info(loader, (int)mod, k) : NULL;
+    if (!info)
+        return;
+    SettingChange c = {.mod = (int)mod, .setting = k};
+    const double now = mt_setting_get_number(loader, (int)mod, k);
+    switch (info->type) {
+    case MT_SET_BOOL:
+        c.number = now ? 0 : 1;
+        break;
+    case MT_SET_NUMBER: {
+        const double unit = info->step > 0 ? info->step : 1;
+        c.number = now + (step < 0 ? -unit : unit);
+        if (step == 0 && c.number > info->max) /* A cycles round */
+            c.number = info->min;
+        break;
+    }
+    case MT_SET_CHOICE:
+        if (info->nchoices <= 0)
+            return;
+        c.number = (double)(((int)now + (step < 0 ? info->nchoices - 1 : 1)) % info->nchoices);
+        break;
+    case MT_SET_ACTION:
+        if (step != 0)
+            return;
+        c.number = 1;
+        break;
+    case MT_SET_TEXT: {
+        if (step != 0)
+            return;
+        SettingText *job = calloc(1, sizeof *job);
+        if (!job)
+            return;
+        job->mod = (int)mod;
+        job->setting = k;
+        snprintf(job->title, sizeof job->title, "%s", info->label && *info->label ? info->label : info->key);
+        mt_setting_get_text(loader, (int)mod, k, job->initial, sizeof job->initial);
+        pthread_t thread;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&thread, &attr, setting_text_thread, job))
+            free(job);
+        pthread_attr_destroy(&attr);
+        return;
+    }
+    default: /* keys: a keyboard's, not the controller's */
+        return;
+    }
+    queue_change(&c);
+}
+
 void pokopia_mods_start(const char *game_version, const char *build_id)
 {
     mkdir(POKOPIA_MODS_DIR, 0777);
@@ -845,7 +1171,9 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
         .pad_block = be_pad_block,
     };
     /* the mappings: mods find game functions by name, and the core reads the area and Link Play state from them */
-    const MtOptions options = {.mods_dir = POKOPIA_MODS_DIR, .config_dir = MODS_CONFIG, .mappings_dir = MODS_MAPPINGS};
+    /* allowed_code_only: a mod's code runs only once the player has allowed it (asked below, or on the Mods page) */
+    const MtOptions options = {.mods_dir = POKOPIA_MODS_DIR, .config_dir = MODS_CONFIG, .mappings_dir = MODS_MAPPINGS,
+                               .allowed_code_only = 1};
     loader = mt_loader_new(&options, &be);
     if (!loader) {
         log_line("The mod loader could not start");
@@ -916,6 +1244,14 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
     pokopia_mods_active = running_count > 0;
     if (data_mods && !running_count)
         running_count = 1; /* a data mod counts as running in the menu */
+    const int count = mt_loader_count(loader);
+    start_on = calloc((size_t)count + 1, 1);
+    allowed = calloc((size_t)count + 1, 1);
+    for (int i = 0; start_on && i < count; ++i) {
+        const MtModInfo *m = mt_loader_info(loader, i);
+        start_on[i] = m && m->enabled;
+    }
+    ask_new_code();
 }
 
 int pokopia_mods_hook(Ctx *context, uint64_t address)
@@ -940,8 +1276,10 @@ void pokopia_mods_note_thread(Ctx *context)
 
 void pokopia_mods_frame(void)
 {
-    if (pokopia_mods_active)
+    if (pokopia_mods_active) {
+        apply_changes();
         mt_loader_frame(loader);
+    }
 }
 
 unsigned pokopia_mods_running(void) { return running_count; }
@@ -956,6 +1294,20 @@ void pokopia_mods_note_thread(Ctx *context) { (void)context; }
 void pokopia_mods_frame(void) {}
 void pokopia_mods_pad(HznHidPad *pad) { (void)pad; }
 unsigned pokopia_mods_running(void) { return 0; }
+unsigned pokopia_mods_list_count(void) { return 0; }
+bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row) { (void)i, (void)row; return false; }
+bool pokopia_mods_list_switch(unsigned i, char *message, size_t room) { (void)i, (void)message, (void)room; return false; }
+bool pokopia_mods_list_allow(unsigned i) { (void)i; return false; }
+bool pokopia_mods_restart_pending(void) { return false; }
+bool pokopia_mods_setting_row(unsigned mod, unsigned i, char *label, size_t label_room, char *value, size_t value_room,
+                              int *kind, bool *restart)
+{
+    (void)mod, (void)i, (void)label, (void)label_room, (void)value, (void)value_room, (void)kind, (void)restart;
+    return false;
+}
+void pokopia_mods_setting_change(unsigned mod, unsigned i, int step) { (void)mod, (void)i, (void)step; }
+const char *pokopia_mods_setting_description(unsigned mod, unsigned i) { (void)mod, (void)i; return ""; }
+bool pokopia_mods_relaunch(void) { return false; }
 bool pokopia_mods_question_take(char *title, size_t title_room, char *message, size_t message_room)
 {
     (void)title, (void)title_room, (void)message, (void)message_room;
