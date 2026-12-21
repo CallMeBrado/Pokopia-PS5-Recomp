@@ -215,6 +215,16 @@ static void stream_release(uint8_t *data, size_t capacity)
     free(data);
 }
 
+/* 1.5.1: out of host heap. The pooled streams are idle memory; give it all back. */
+static void stream_pool_drain(void)
+{
+    while (stream_pool_count) {
+        --stream_pool_count;
+        free(stream_pool[stream_pool_count].data);
+    }
+    stream_pool_bytes = 0;
+}
+
 static uint8_t *stream_take(size_t need, size_t *capacity)
 {
     unsigned best = stream_pool_count;
@@ -329,15 +339,24 @@ static void remove_list(NvnReplay *replay, RecordedList **link)
 }
 
 /* R65: out of host heap. Drop the least recently submitted half of the lists
- * (keeping the newest LIST_CACHE_KEEP) so the allocation can be retried. */
+ * so the allocation can be retried. 1.5.1: first free the idle pooled streams,
+ * and keep only the newest LIST_HEAP_KEEP lists: the cache sits at
+ * LIST_CACHE_KEEP after long play, so keeping that many freed nothing and 3.0.0
+ * stopped on FenceSync ("recording failed without a memory request"). A
+ * dropped list's later submits are skipped (evicted_submits). */
+enum { LIST_HEAP_KEEP = 8 };
+uint64_t nvn_replay_heap_evictions;
+
 static void evict_lists_for_heap(NvnReplay *replay)
 {
+    ++nvn_replay_heap_evictions;
+    stream_pool_drain();
     const size_t target = replay->list_count / 2;
-    while (replay->list_count > LIST_CACHE_KEEP && replay->list_count > target) {
+    while (replay->list_count > LIST_HEAP_KEEP && replay->list_count > target) {
         RecordedList **oldest = NULL;
         size_t index = 0;
         for (RecordedList **link = &replay->lists; *link; link = &(*link)->next, ++index)
-            if (index >= LIST_CACHE_KEEP && !__atomic_load_n(&(*link)->pinned, __ATOMIC_ACQUIRE) &&
+            if (index >= LIST_HEAP_KEEP && !__atomic_load_n(&(*link)->pinned, __ATOMIC_ACQUIRE) &&
                 (!oldest || (*link)->last_use < (*oldest)->last_use))
                 oldest = link;
         if (!oldest)
@@ -503,9 +522,11 @@ static bool resolve_copy(NvnReplay *replay, uint64_t device, Copy copy, const vo
 }
 
 static void evict_lists_for_heap(NvnReplay *replay);
+static bool append_out_of_heap; /* the last append_operation failed: no host heap even after evicting */
 
 static bool append_operation(NvnReplay *replay, Recording *recording, const Operation *operation)
 {
+    append_out_of_heap = false;
     const size_t payload = operation_payload_size(operation->kind);
     if (!payload)
         return false;
@@ -536,8 +557,10 @@ static bool append_operation(NvnReplay *replay, Recording *recording, const Oper
             capacity = recording->used + need * 64;
             stream = realloc(recording->stream, capacity);
         }
-        if (!stream)
+        if (!stream) {
+            append_out_of_heap = true;
             return false;
+        }
         recording->stream = stream;
         recording->capacity = capacity;
     }
@@ -747,9 +770,10 @@ void nvn_replay_report_skips(FILE *log)
                 (unsigned long long)skip_totals[i]);
         skip_counts[i] = 0;
     }
-    fprintf(log, " unsupported_shaders=%zu lists=%zu/%zuKiB evicted=%llu evicted_submits=%llu", skip_hash_count,
+    fprintf(log, " unsupported_shaders=%zu lists=%zu/%zuKiB evicted=%llu evicted_submits=%llu heap_evictions=%llu", skip_hash_count,
             nvn_replay_cached_lists, nvn_replay_cached_list_bytes / 1024,
-            (unsigned long long)nvn_replay_lists_evicted, (unsigned long long)nvn_replay_evicted_submits);
+            (unsigned long long)nvn_replay_lists_evicted, (unsigned long long)nvn_replay_evicted_submits,
+            (unsigned long long)nvn_replay_heap_evictions);
     for (size_t i = 0; i < skip_hash_count; ++i) {
         if (!skip_hashes[i].reported) {
             fprintf(log, " new:%s/stage%u", skip_hashes[i].hash, skip_hashes[i].stage);
@@ -3354,8 +3378,10 @@ static NvnFrontReplyKind record_sync(NvnReplay *replay, const uint64_t x[32], bo
     Operation operation = {.kind = OP_SYNC, .data.sync = {x[1], sync, wait}};
     const NvnFrontReplyKind result = append_metered(replay, r, &operation, 0, 16);
     if (result == NVN_FRONT_BOUNDARY && !replay->memory_request.function)
-        nvn_replay_boundary_reason = wait ? "wait sync: recording failed without a memory request"
-                                          : "fence sync: recording failed without a memory request";
+        nvn_replay_boundary_reason = append_out_of_heap
+            ? (wait ? "wait sync: out of host heap" : "fence sync: out of host heap")
+            : (wait ? "wait sync: recording failed without a memory request"
+                    : "fence sync: recording failed without a memory request");
     return result;
 }
 
