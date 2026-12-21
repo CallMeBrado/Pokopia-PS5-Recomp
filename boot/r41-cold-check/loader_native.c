@@ -8476,6 +8476,37 @@ static void fatal_signal(int signal, siginfo_t *info, void *context)
                                  (uint64_t)uc->uc_mcontext.mc_rsi, anchor);
                 if (n > 0)
                     (void)!write(fd, detail, (size_t)n < sizeof detail ? (size_t)n : sizeof detail - 1);
+                /* 1.5.1: a fault in translated game code. Lifted functions take
+                 * the guest context in rdi, so print the guest function, its
+                 * caller and a few frame-chain return addresses. Reads are
+                 * guarded: a bad pointer longjmps back here (SA_NODEFER). */
+                const uint64_t rdi = (uint64_t)uc->uc_mcontext.mc_rdi;
+                if (rip >= UINT64_C(0x9000000000) && rip < UINT64_C(0xa000000000) && rdi && !(rdi & 7)) {
+                    if (!setjmp(memscan_jump)) {
+                        memscan_guarded = 1;
+                        const Ctx *guest = (const Ctx *)(uintptr_t)rdi;
+                        n = snprintf(detail, sizeof detail,
+                                     "  guest fn=%#" PRIx64 " lr=%#" PRIx64 " fp=%#" PRIx64 " sp=%#" PRIx64
+                                     " x0=%#" PRIx64 " x1=%#" PRIx64 " x19=%#" PRIx64 " import_from=%#" PRIx64 "\n",
+                                     guest->fn, guest->x[30], guest->x[29], guest->x[31], guest->x[0], guest->x[1],
+                                     guest->x[19], guest->import_from);
+                        if (n > 0)
+                            (void)!write(fd, detail, (size_t)n < sizeof detail ? (size_t)n : sizeof detail - 1);
+                        uint64_t frame = guest->x[29];
+                        for (int depth = 0; depth < 10 && frame && !(frame & 7) &&
+                                            frame >= UINT64_C(0x7000000000) && frame < UINT64_C(0x8000000000); ++depth) {
+                            const uint64_t *record = (const uint64_t *)(uintptr_t)frame;
+                            const uint64_t next = record[0], lr = record[1];
+                            n = snprintf(detail, sizeof detail, "  guest frame %d lr=%#" PRIx64 "\n", depth, lr);
+                            if (n > 0)
+                                (void)!write(fd, detail, (size_t)n);
+                            if (next <= frame)
+                                break;
+                            frame = next;
+                        }
+                    }
+                    memscan_guarded = 0;
+                }
                 /* The eboot is ~300 MiB; treat anything within 512 MiB of the
                  * anchor as a code address. */
                 const uint64_t lo = anchor > (UINT64_C(512) << 20) ? anchor - (UINT64_C(512) << 20) : 0;
