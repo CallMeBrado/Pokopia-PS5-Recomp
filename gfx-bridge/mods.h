@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* 1.5.0: Modtopia mods (.pkmod, the mods Recompia and Pokopia Native run) on the PS5: gfx-bridge/mods.c is the host
+ * (third_party/modtopia's core does the rest), gfx-bridge/mod_elf.c loads a mod's linux-x64 library. Game 3.0.0 only: its
+ * main is built with the mods' hook points (ps5/builder/mods300.sites, gfx-bridge/mod_hooks300.inc). */
+#ifndef POKOPIA_MODS_H
+#define POKOPIA_MODS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hid.h"
+
+typedef struct Ctx Ctx;
+
+#define POKOPIA_MODS_DIR "/data/pokopia/mods"
+
+/* True while mods run (set by pokopia_mods_start); everything below is cheap and does nothing while false. */
+extern volatile bool pokopia_mods_active;
+
+/* Scans POKOPIA_MODS_DIR and starts the mods for this game version (before the game runs). The log says what ran. */
+void pokopia_mods_start(const char *game_version, const char *build_id);
+/* Whether game 3.0.0's main has a mods' stop at this address: 0 no, POKOPIA_MODS_POINT_SHARED (one of the port's own sites
+ * is there too) or POKOPIA_MODS_POINT_OWN (none is: the port's hook checks can be skipped). */
+enum { POKOPIA_MODS_POINT_SHARED = 1, POKOPIA_MODS_POINT_OWN = 2 };
+int pokopia_mods_point(uint64_t address);
+/* At a stop the game reaches (nx_site_midhook / nx_hook_entry, the 3.0.0 address): 1 when a mod handled it and the game
+ * function must return now. */
+int pokopia_mods_hook(Ctx *context, uint64_t address);
+/* The registers of the game thread that is in the runtime now (dispatch_graphics), for guest calls from events. */
+void pokopia_mods_note_thread(Ctx *context);
+/* Once a game frame, at its present, on the game's thread. */
+void pokopia_mods_frame(void);
+/* The player's input on its way to the game: kept for pad_read, then the mods' blocks and added input applied. */
+void pokopia_mods_pad(HznHidPad *pad);
+
+/* Port settings > Game > Mods: copies .pkmod files from a USB drive (the top or a Pokopia or Pokopia/mods folder) into
+ * POKOPIA_MODS_DIR, checking each is a mod for this port. Returns how many were imported (0: none found, -1: none usable);
+ * message says what happened, or where to put them. */
+int pokopia_mods_import(char *message, size_t room);
+/* How many .pkmod files are in POKOPIA_MODS_DIR, and how many run now. */
+unsigned pokopia_mods_installed(void);
+unsigned pokopia_mods_running(void);
+
+#endif

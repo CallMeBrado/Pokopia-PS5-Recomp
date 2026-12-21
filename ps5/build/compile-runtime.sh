@@ -29,6 +29,11 @@ c_sources=(
    third_party/pokopia-coop/coop_plat.c third_party/pokopia-coop/coop_disc.c third_party/pokopia-coop/coop_auth.c
    third_party/pokopia-coop/coop_interact.c third_party/pokopia-coop/coop_xlist.c
    toolchain/main.c
+   gfx-bridge/mods.c gfx-bridge/mod_elf.c third_party/modtopia/core/src/mt_ask.c third_party/modtopia/core/src/mt_config.c
+   third_party/modtopia/core/src/mt_loader.c third_party/modtopia/core/src/mt_manifest.c third_party/modtopia/core/src/mt_net.c
+   third_party/modtopia/core/src/mt_patch.c third_party/modtopia/core/src/mt_png.c third_party/modtopia/core/src/mt_runtime.c
+   third_party/modtopia/core/src/mt_toml.c third_party/modtopia/core/src/mt_util.c third_party/modtopia/core/src/mt_version.c
+   third_party/modtopia/core/src/mt_zip.c
 )
 cpp_sources=(
    gfx-bridge/nvn_guest_layout.cpp horizon/ps4-pcm-stream.cpp horizon/ps4-pcm-native.cpp

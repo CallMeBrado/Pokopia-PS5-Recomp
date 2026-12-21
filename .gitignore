@@ -72,3 +72,7 @@ ps5/ctl/*.elf
 !gfx-bridge/setup_page.html
 !ps5/title/store/pic0.dds
 !/ps5/builder/main-port.sites
+!/ps5/builder/main300.sites
+!/ps5/builder/mods300.sites
+!/third_party/modtopia/LICENSE
+!/third_party/modtopia/mappings/3.0.0.toml

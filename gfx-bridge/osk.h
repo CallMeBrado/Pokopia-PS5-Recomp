@@ -52,6 +52,7 @@ enum {
     POKOPIA_MENU_FRAMEGEN,
     POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_LOGS, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DLC, POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_UPDATES,
     POKOPIA_MENU_LOSSLESS, /* 1.5.0: import the player's Lossless.dll (gfx-bridge/lsfg_glue.cpp) */
+    POKOPIA_MENU_MODS,     /* 1.5.0: import Modtopia mods (.pkmod, gfx-bridge/mods.c) */
     POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
 };
 /* 1.5.0: the rows are shown a tab at a time (L1/R1 switch): Graphics, Controls, System, Game. */

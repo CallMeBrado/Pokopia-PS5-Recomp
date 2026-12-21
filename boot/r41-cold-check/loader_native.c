@@ -66,6 +66,7 @@
 #include "../../gfx-bridge/linkplay.h"
 #include "../../gfx-bridge/splash.h"
 #include "../../gfx-bridge/dlc.h"
+#include "../../gfx-bridge/mods.h"
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
@@ -675,6 +676,7 @@ static void update_guest_pad(void)
         pad.lx = pad.ly = pad.rx = pad.ry = 0;
     }
 #endif
+    pokopia_mods_pad(&pad); /* 1.5.0: what mods read, hide from the game or add */
     hzn_hid_publish(mapped_hid.writer, &hid_state, &pad);
 #if defined(__PROSPERO__)
     pthread_mutex_unlock(&pad_mutex);
@@ -3171,6 +3173,15 @@ int pokopia_padspk_pull(int16_t *out, uint32_t frames)
 
 int nx_site_midhook(Ctx *context, uint64_t address)
 {
+    /* 1.5.0: a mods' stop (3.0.0 address; every mapped function has one): a running mod's handler, and nothing else to
+     * check when the stop is the mods' alone */
+    const int mods_point = pokopia_mods_point(address);
+    if (mods_point) {
+        if (pokopia_mods_active && pokopia_mods_hook(context, address))
+            return 1;
+        if (mods_point == POKOPIA_MODS_POINT_OWN)
+            return 0;
+    }
     address = main_addr_201(address); /* 3.0.0: the hooks below name 2.0.1's sites */
     if (address == UINT64_C(0x710123587c)) {
         pad_sound_block(context);
@@ -4921,6 +4932,7 @@ static void frame_kind_note(void)
 
 static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
 {
+    pokopia_mods_frame(); /* 1.5.0: the mods' FrameStart, on the game's thread */
     frame_kind_note();
 #if defined(__PROSPERO__)
     if (delay_listed[0])
@@ -5947,6 +5959,7 @@ static void *volume_placeholder(const NvnFrontTextureConfig *like, uint32_t rgba
 static bool dispatch_graphics_inner(Ctx *context, uint64_t address);
 static bool dispatch_graphics(Ctx *context, uint64_t address)
 {
+    pokopia_mods_note_thread(context); /* 1.5.0: mods' guest calls from the frame event run on this thread */
 #ifndef _WIN32
     /* R94: every guest indirect call (the game's virtual calls on all its
      * threads) comes here first. Rule out non-graphics targets before the
@@ -7970,6 +7983,15 @@ void call_indirect(Ctx *context, uint64_t address)
 #ifdef POKOPIA_BOOT_PROBE
 int nx_hook_entry(Ctx *context, uint64_t address)
 {
+    /* 1.5.0: a mods' stop (3.0.0 address; every mapped function has one): a running mod's handler, and nothing else to
+     * check when the stop is the mods' alone */
+    const int mods_point = pokopia_mods_point(address);
+    if (mods_point) {
+        if (pokopia_mods_active && pokopia_mods_hook(context, address))
+            return 1;
+        if (mods_point == POKOPIA_MODS_POINT_OWN)
+            return 0;
+    }
     address = main_addr_201(address); /* 3.0.0: the hooks below name 2.0.1's sites */
 #ifdef POKOPIA_GFX
     if (address == UINT64_C(0x7101189e40)) /* KTSL2 Play */
@@ -8598,6 +8620,16 @@ int pokopia_guest_probe(FILE *log)
         hzn_threads_destroy(threads);
         threads = NULL;
         goto done;
+    }
+#endif
+#if defined(POKOPIA_GFX) && !defined(_WIN32)
+    /* 1.5.0: Modtopia mods (gfx-bridge/mods.c), once the game's modules are in memory and before any of its code runs:
+     * game 3.0.0's main is built with their hook points */
+    if (game_is_300()) {
+        pokopia_mods_start("3.0.0", NULL);
+        fprintf(probe_log, "Mods: %u running of %u installed (mods-log.txt)\n", pokopia_mods_running(),
+                pokopia_mods_installed());
+        fflush(probe_log);
     }
 #endif
     status = enter_guest(&cpu, rtld_base);

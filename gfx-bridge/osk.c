@@ -4,6 +4,7 @@
 #include "telemetry.h"
 #include "dlc.h"
 #include "lsfg_glue.h"
+#include "mods.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -461,7 +462,7 @@ static const unsigned char menu_tab_rows[POKOPIA_MENU_TABS][8] = {
      POKOPIA_MENU_LOSSLESS, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_RUMBLE, POKOPIA_MENU_SPEAKER, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE},
-    {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_MODS, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
 };
 
 static unsigned menu_tab_count(unsigned tab)
@@ -600,6 +601,16 @@ static void menu_change(PokopiaMenu *menu, int step)
             snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
             if (imported > 0)
                 pokopia_lsfg_missing = false;
+        }
+        break;
+    case POKOPIA_MENU_MODS: /* A or Right: import .pkmod files from a USB drive, or say where to put them */
+        if (step > 0) {
+            char message[300];
+            const int imported = pokopia_mods_import(message, sizeof message);
+            menu->notice = true;
+            snprintf(menu->notice_title, sizeof menu->notice_title, "%s",
+                     imported > 0 ? "Mods imported" : imported < 0 ? "Mods not imported" : "Import mods");
+            snprintf(menu->notice_text, sizeof menu->notice_text, "%s", message);
         }
         break;
     case POKOPIA_MENU_UPDATES:
@@ -853,6 +864,16 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return v->frame_generation ? "MihawkGen" : "Off";
     case POKOPIA_MENU_LOSSLESS:
         return pokopia_lsfg_installed() ? "Installed" : "Import";
+    case POKOPIA_MENU_MODS: {
+        const unsigned running = pokopia_mods_running(), installed = pokopia_mods_installed();
+        if (running)
+            snprintf(buffer, size, "%u running", running);
+        else if (installed)
+            snprintf(buffer, size, "%u installed", installed);
+        else
+            return "Import";
+        return buffer;
+    }
     case POKOPIA_MENU_DLC:
         if (!pokopia_dlc_count())
             return "Install";
@@ -994,7 +1015,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "Frame rate cap", "Frame generation",
         "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates",
-        "Lossless Scaling file", "Close",
+        "Lossless Scaling file", "Mods", "Close",
     };
     const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);
@@ -1052,7 +1073,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
                   value_ink);
         if (selected) {
             if (row != POKOPIA_MENU_UPDATES && row != POKOPIA_MENU_DLC && row != POKOPIA_MENU_GAMEFILES &&
-                row != POKOPIA_MENU_LOSSLESS) /* these only open or run */
+                row != POKOPIA_MENU_LOSSLESS && row != POKOPIA_MENU_MODS) /* these only open or run */
                 draw_text(&c, vx + (int)(18 * s), vy + vh / 2 + (int)(20 * s), "<", 0.65f * s, value_ink);
             draw_text(&c, vx + vw - (int)(18 * s) - text_width(">", 0.65f * s), vy + vh / 2 + (int)(20 * s), ">",
                       0.65f * s, value_ink);
@@ -1076,8 +1097,11 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
               ink);
 
     if (menu->notice) {
-        /* Pop-up over the middle of the panel. */
-        const int bw = (int)(1180 * s), bh = (int)(430 * s);
+        /* Pop-up over the middle of the panel; 1.5.0: taller for a long message (the import directions), up to six lines */
+        const int bw = (int)(1180 * s), room = bw - (int)(80 * s);
+        const int text_lines = menu->ask_restart ? 4 : (text_width(menu->notice_text, 0.62f * s) + room - 1) / room + 1;
+        const int shown_lines = text_lines < 3 ? 3 : text_lines > 6 ? 6 : text_lines;
+        const int bh = (int)((430 + 70 * (menu->ask_restart ? 0 : shown_lines - 3)) * s);
         const int bx = ((int)width - bw) / 2, by = ((int)height - bh) / 2;
         round_rect(&c, bx - (int)(8 * s), by - (int)(8 * s), bw + (int)(16 * s), bh + (int)(16 * s), (int)(30 * s), frame);
         round_rect(&c, bx, by, bw, bh, (int)(24 * s), row_bg);
@@ -1085,10 +1109,9 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         fill(&c, bx, by + (int)(80 * s), bw, (int)(30 * s), band);
         const char *title = menu->notice_title;
         draw_text(&c, bx + (bw - text_width(title, 0.8f * s)) / 2, by + (int)(76 * s), title, 0.8f * s, white);
-        /* the message, word-wrapped to three lines (four for a question, which has no "press any button" line) */
+        /* the message, word-wrapped (four lines for a question, which has no "press any button" line) */
         const char *p = menu->notice_text;
-        const int room = bw - (int)(80 * s);
-        for (int i = 0; i < (menu->ask_restart ? 4 : 3) && *p; ++i) {
+        for (int i = 0; i < (menu->ask_restart ? 4 : shown_lines) && *p; ++i) {
             char line[300];
             size_t n = 0, cut = 0;
             while (p[n] && n + 1 < sizeof line) {

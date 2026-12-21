@@ -228,7 +228,7 @@ class Build:
             defs.append('-DPOKOPIA_PORT_VERSION="%s"' % version_file.read_text(encoding="ascii").strip())
         incs = ["-I", str(REPO / "ps5/compat/include"), "-I", str(c["recomp_include"]), "-I", str(REPO / "loader-probe"),
                 "-I", str(REPO / "horizon"), "-I", str(REPO / "boot"), "-I", str(REPO / "upstream/opus-1.6.1/include"),
-                "-I", str(REPO / "third_party/pokopia-coop"),
+                "-I", str(REPO / "third_party/pokopia-coop"), "-I", str(REPO / "third_party/modtopia/sdk/include"),
                 "-isystem", str(c["radv_include"])]
         return arch, defs, incs
 
@@ -409,6 +409,10 @@ class Build:
         (out / "framegen").mkdir()
         shutil.copy2(REPO / "third_party/mihawkgen/models/network.fgw", out / "framegen/network.fgw")
         shutil.copy2(REPO / "third_party/mihawkgen/LICENSE.md", out / "framegen/LICENSE.md")
+        # 1.5.0: Modtopia's names for game 3.0.0's functions (gfx-bridge/mods.c reads /app0/modtopia/3.0.0.toml)
+        (out / "modtopia").mkdir()
+        shutil.copy2(REPO / "third_party/modtopia/mappings/3.0.0.toml", out / "modtopia/3.0.0.toml")
+        shutil.copy2(REPO / "third_party/modtopia/LICENSE", out / "modtopia/LICENSE")
         # 1.3.4: the 4K launch splash (gfx-bridge/splash.c reads /app0/splash.qoi first)
         shutil.copy2(REPO / "ps5/title/splash/splash.qoi", out / "splash.qoi")
         self.run([str(c["native_tool"]), "self", "--inspect", "--file", str(out / "eboot.bin")], "inspect")

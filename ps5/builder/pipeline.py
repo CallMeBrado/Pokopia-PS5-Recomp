@@ -550,7 +550,8 @@ class Builder:
                 # 3.0.0: upstream's and the port's sites moved to 3.0.0's addresses (main300.sites)
                 sites = self.work / "lift" / "main.sites"
                 sites.parent.mkdir(parents=True, exist_ok=True)
-                merged = (HERE / "main300.sites").read_text()
+                # plus the hook points of the Modtopia mods the port supports (mods300.sites, ps5/build/mod-sites.py)
+                merged = (HERE / "main300.sites").read_text().rstrip("\n") + "\n" + (HERE / "mods300.sites").read_text()
                 if not sites.exists() or sites.read_text() != merged:
                     sites.write_text(merged)
             elif name == "main":
