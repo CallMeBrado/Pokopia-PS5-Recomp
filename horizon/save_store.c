@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../gfx-bridge/data_root.h"
 #endif
 
 enum {

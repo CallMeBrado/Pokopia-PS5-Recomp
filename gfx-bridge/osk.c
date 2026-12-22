@@ -5,6 +5,7 @@
 #include "dlc.h"
 #include "lsfg_glue.h"
 #include "mods.h"
+#include "data_root.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -518,7 +519,8 @@ static const unsigned char menu_tab_rows[POKOPIA_MENU_TABS][8] = {
     {POKOPIA_MENU_CAP, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_FRAMEGEN,
      POKOPIA_MENU_LOSSLESS, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_RUMBLE, POKOPIA_MENU_SPEAKER, POKOPIA_MENU_CLOSE},
-    {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DATA, POKOPIA_MENU_LOGS,
+     POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_MODS, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
 };
 
@@ -648,6 +650,23 @@ static void menu_change(PokopiaMenu *menu, int step)
                      confirm_name(v->prompts, v->confirm));
         }
         break;
+    case POKOPIA_MENU_DATA: { /* 1.5.1, issue #17: ask to restart with the other data folder */
+        const char *const name = confirm_name(v->prompts, v->confirm);
+        menu->notice = menu->ask_relaunch = menu->ask_data = true;
+        if (pokopia_data_in_title()) {
+            snprintf(menu->notice_title, sizeof menu->notice_title, "Keep data on the console?");
+            snprintf(menu->notice_text, sizeof menu->notice_text,
+                     "The game restarts and copies your saves, settings and mods to %s. Save in the game first. %s "
+                     "restarts, any other button cancels.", "/data/pokopia", name);
+        } else {
+            snprintf(menu->notice_title, sizeof menu->notice_title, "Keep data with the game?");
+            snprintf(menu->notice_text, sizeof menu->notice_text,
+                     "The game restarts and copies your saves, settings and mods to its own folder, on the drive it is "
+                     "installed on. Deleting the game then deletes them too. Save first. %s restarts, any other button "
+                     "cancels.", name);
+        }
+        break;
+    }
     case POKOPIA_MENU_LOSSLESS: /* A or Right: import Lossless.dll from a USB drive or /data */
         if (step > 0) {
             char message[260];
@@ -1001,6 +1020,15 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
         if (menu->ask_relaunch && (pressed & POKOPIA_OSK_A)) {
             menu->notice = menu->ask_relaunch = false;
             *changed = true;
+            if (menu->ask_data) {
+                char why[200];
+                menu->ask_data = false;
+                if (!pokopia_data_switch(why, sizeof why)) {
+                    ask(menu, "Data folder", why);
+                    menu->next_repeat_ms = now_ms + 380;
+                    return POKOPIA_MENU_OPEN;
+                }
+            }
             return POKOPIA_MENU_RESTART;
         }
         if (menu->ask_allow && (pressed & POKOPIA_OSK_A)) {
@@ -1012,7 +1040,7 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
             return POKOPIA_MENU_OPEN;
         }
         if (pressed || (pushed && !was_pushed)) {
-            menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = false;
+            menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = menu->ask_data = false;
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
@@ -1137,6 +1165,8 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
         return v->anonymous_logs ? "On" : "Off";
     case POKOPIA_MENU_LINKPLAY:
         return v->link_play ? "Internet" : "Off";
+    case POKOPIA_MENU_DATA:
+        return pokopia_data_in_title() ? "Game's folder" : "Console";
     case POKOPIA_MENU_FRAMEGEN:
         if (v->frame_generation == POKOPIA_FRAMEGEN_LOSSLESS)
             return pokopia_lsfg_missing ? "Lossless: no file" : "Lossless";
@@ -1427,9 +1457,14 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
         } else if (kinds[i] == MODS_ROW_IMPORT) {
             snprintf(label, sizeof label, "Import mods from USB");
             snprintf(value, sizeof value, "Import");
-            if (selected)
-                detail = "Copies .pkmod files from a USB drive (its top folder, Pokopia or Pokopia/mods) into the "
-                         "game's mods folder, /data/pokopia/mods. You can also copy them there with FTP.";
+            if (selected) {
+                static char text[260];
+                snprintf(text, sizeof text,
+                         "Copies .pkmod files from a USB drive (its top folder, Pokopia or Pokopia/mods) into the game's "
+                         "mods folder, %s. You can also copy them there with FTP.",
+                         pokopia_data_in_title() ? "pokopia-data/mods in the game's own folder" : "/data/pokopia/mods");
+                detail = text;
+            }
         } else if (kinds[i] == MODS_ROW_RESTART) {
             snprintf(label, sizeof label, "Restart the game to apply changes");
             snprintf(value, sizeof value, "Restart");
@@ -1479,11 +1514,15 @@ static void mods_page_draw(const PokopiaMenu *menu, const Canvas *c, float s, in
     if (first + visible < count)
         draw_text(c, x + w - text_width("More below", 0.45f * s), list_end + (int)(6 * s), "More below", 0.45f * s,
                   muted);
+    char none[260];
+    snprintf(none, sizeof none,
+             "No mods yet. Browse the Modtopia hub above, or put .pkmod files for your game version on a USB drive and "
+             "choose Import, or copy them to %s with FTP.",
+             pokopia_data_in_title() ? "pokopia-data/mods in the game's own folder" : "/data/pokopia/mods");
     if (!in_settings && count == 2)
         draw_wrapped(c, x + (int)(20 * s), border + head + (int)(40 * s) + row_h + gap + (int)(60 * s), w - (int)(40 * s),
                      (int)(56 * s),
-                     "No mods yet. Browse the Modtopia hub above, or put .pkmod files for your game version on a USB "
-                     "drive and choose Import, or copy them to /data/pokopia/mods with FTP.",
+                     none,
                      0.56f * s, ink, 4);
 
     /* the selected row's description */
@@ -1580,7 +1619,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "Frame rate cap", "Frame generation",
         "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates",
-        "Lossless Scaling file", "Mods", "Close",
+        "Lossless Scaling file", "Mods", "Data folder", "Close",
     };
     const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);

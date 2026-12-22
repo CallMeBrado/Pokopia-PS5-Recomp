@@ -15,6 +15,7 @@ int pokopia_guest_probe(FILE *log);
 #endif
 #ifdef __PROSPERO__
 #include "../gfx-bridge/telemetry.h"
+#include "../gfx-bridge/data_root.h"
 #endif
 
 #define STRINGIFY_INNER(value) #value
@@ -42,6 +43,7 @@ int main(void)
 #ifdef __PROSPERO__
     /* 1.2.4: a fresh install has no /data/pokopia yet (the loader made it later), so the first
      * launch had no log at all and anonymous reports arrived without one. */
+    pokopia_data_root_init(); /* 1.5.1: before any other file: /data/pokopia or the title's own folder */
     mkdir("/data/pokopia", 0777);
 #endif
     FILE *log = fopen(log_path, "w");
@@ -51,6 +53,11 @@ int main(void)
     /* Anonymous reports, unless turned off in Port settings (docs/TELEMETRY.md); the
      * reporting thread itself starts later, from the present loop. */
     pokopia_telemetry_set_log(log_path);
+    pokopia_data_root_log(log);
+    if (pokopia_data_root_notice()) {
+        snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s", pokopia_data_root_notice());
+        __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+    }
 #endif
 
 #if defined(POKOPIA_ORBIS_MEMORY_TRACE) && defined(POKOPIA_GAME_BOOT)

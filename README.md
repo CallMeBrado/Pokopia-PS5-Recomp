@@ -118,6 +118,10 @@ Saves are stored separately at `/data/pokopia/save-r40`, one folder per PS5 prof
 `profile.txt` names the profile). A save copied to `save-r40/account` moves to the next profile without a save that
 starts the game. Back up that directory before updating.
 
+If **Data folder** is set to the game's folder (see [Port settings](#port-settings)), saves are in `pokopia-data` inside
+the game's folder instead. Move `pokopia-data` into the new game folder when you replace the old one, and don't delete
+the old one before that. Updates from RecompStore leave it in place.
+
 Photos saved with "Save to Console Album" in the game go to the PS5's Media Gallery, with a JPEG copy in
 `/data/pokopia/screenshots`.
 
@@ -129,6 +133,13 @@ for confirm, set the controller speaker's volume (or turn it off) and the vibrat
 debug overlays, turn online Link Play and anonymous reports on or off, and install DLC. A new render
 resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
+
+**Data folder** (System tab) sets where the port keeps your saves, settings, mods, DLC and screenshots: `/data/pokopia` on
+the console, or `pokopia-data` in the game's own folder, so they are on the same drive as the game. Changing it restarts
+the game and copies them over. The copy in the old place stays as a backup, and anything already in the new place moves
+to a `replaced-` folder there. Game files in `/data/pokopia/game` are not copied: the game goes on reading them from the
+console until you move that folder into `pokopia-data` by FTP. Deleting the game also deletes `pokopia-data`. Saves belong
+to a PS5 profile, so on another console the game may not find them by itself.
 
 ## Link Play online
 

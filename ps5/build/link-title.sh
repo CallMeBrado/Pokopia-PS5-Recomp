@@ -52,10 +52,13 @@ done
 # --- Link ----------------------------------------------------------------------
 source "$VK/tools/radv-link.sh"
 radv_link_recipe "$VK" "$SDK" "$RADV_ARCHIVE" || exit 2
+# 1.5.1: the data folder can be the title's own (gfx-bridge/data_root.c)
+wraps=()
+for f in fopen open mkdir rename remove unlink rmdir stat chmod truncate realpath; do wraps+=("--wrap=$f"); done
 echo "==> linking"
 "$SDK/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
    --version-script "$native/app-symbols.map" --exclude-libs=ALL \
-   -e _start -o "$work/pokopia.elf" \
+   "${wraps[@]}" -e _start -o "$work/pokopia.elf" \
    "$work/obj/app_crt.o" "$work/obj/app_cpp_runtime.o" "$BUILD"/obj/runtime/*.o \
    "$work/stubs/libSceAgc.so" "$work/stubs/libSceAgcDriver.so" \
    --start-group "${game_libs[@]}" "$opus_build/libopus.a" --end-group \

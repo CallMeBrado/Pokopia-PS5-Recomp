@@ -8,6 +8,8 @@ cpu-probe/generate.py
 gfx-bridge/account.c
 gfx-bridge/account.h
 gfx-bridge/build-romfs-index.py
+gfx-bridge/data_root.c
+gfx-bridge/data_root.h
 gfx-bridge/debug_overlay_pixels.h
 gfx-bridge/dlc.c
 gfx-bridge/dlc.h

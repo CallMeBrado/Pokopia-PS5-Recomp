@@ -31,6 +31,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include "data_root.h"
 
 int32_t sceKernelUsleep(unsigned int microseconds);
 /* the PS5's values of BSD names the runtime's _XOPEN_SOURCE hides (sys/socket.h) */
@@ -811,7 +812,7 @@ static const struct {
     /* files */
     AS("open", linux_open), AS("open64", linux_open), SAME(close), SAME(read), SAME(write), SAME(lseek),
     AS("lseek64", lseek), SAME(pread), SAME(pwrite), SAME(fsync), SAME(ftruncate), SAME(unlink), SAME(remove),
-    SAME(rename), SAME(mkdir), SAME(rmdir), SAME(access), SAME(getcwd), SAME(chdir), AS("fcntl", linux_fcntl),
+    SAME(rename), SAME(mkdir), SAME(rmdir), AS("access", pokopia_data_access), SAME(getcwd), SAME(chdir), AS("fcntl", linux_fcntl),
     AS("stat", linux_stat), AS("stat64", linux_stat), AS("lstat", linux_lstat), AS("lstat64", linux_lstat),
     AS("fstat", linux_fstat), AS("fstat64", linux_fstat), AS("__xstat", linux_xstat), AS("__xstat64", linux_xstat),
     AS("__lxstat", linux_lxstat), AS("__lxstat64", linux_lxstat), AS("__fxstat", linux_fxstat),

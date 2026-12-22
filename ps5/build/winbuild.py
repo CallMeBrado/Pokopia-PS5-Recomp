@@ -351,7 +351,9 @@ class Build:
         args = (["-m", "elf_x86_64", "-pie", "--eh-frame-hdr", "-z", "max-page-size=0x4000", "-mllvm", "-emulated-tls"]
                 + script + ["--eh-frame-hdr"] + flags
                 + ["--version-script", str(c["vk_native"] / "app-symbols.map"), "--exclude-libs=ALL", "-e", "_start",
-                   "-o", str(self.work / "pokopia.elf"),
+                   "-o", str(self.work / "pokopia.elf")]
+                # 1.5.1: the data folder can be the title's own (gfx-bridge/data_root.c); as in link-title.sh
+                + [f"--wrap={f}" for f in ("fopen open mkdir rename remove unlink rmdir stat chmod truncate realpath").split()] + [
                    str(self.work / "obj/app_crt.o"), str(self.work / "obj/app_cpp_runtime.o")]
                 + [str(o) for o in objs]
                 + [str(self.work / "stubs/libSceAgc.so"), str(self.work / "stubs/libSceAgcDriver.so"),

@@ -35,6 +35,7 @@
 #include "main300_addresses.h"
 #if defined(__PROSPERO__)
 #include "../../gfx-bridge/telemetry.h"
+#include "../../gfx-bridge/data_root.h"
 #endif
 #ifdef POKOPIA_BOOT_PROBE
 #include "../../boot/boot.h"
