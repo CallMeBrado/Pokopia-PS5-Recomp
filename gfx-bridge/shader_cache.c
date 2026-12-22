@@ -434,7 +434,9 @@ static bool inflate_spirv(const uint8_t *stream, size_t stored, uint32_t *words,
  * white: its toon-ramp lighting landed at the bright end of the ramp. Its per-material flags (tMi_MaterialTable,
  * the texture buffer the translator names fp_t_tcb_3A) pick the ramp row and an extra lighting path; with them
  * read as 0 the models match the PC version (Recompia). Every image read from that variable becomes a null value
- * of its type (OpConstantNull, then OpCopyObject padded with OpNop), so nothing else in the shader changes. */
+ * of its type (OpConstantNull, then OpCopyObject padded with OpNop), so nothing else in the shader changes.
+ * 1.5.1, issue #9: the cause was the translation: sin and cos got the angle in turns, without the 2 pi. A shader with
+ * the constant 2 pi comes from the corrected translator and is left as it is: there the flags pick the right colours. */
 static void patch_pokedex_shader(NvnCachedShader *shader)
 {
     if (strncmp(shader->hash, "f936caf67c66a9fe", 16) || !shader->words || shader->word_count < 6)
@@ -445,15 +447,17 @@ static void patch_pokedex_shader(NvnCachedShader *shader)
     uint32_t tainted[MAX_IDS], types[4];
     unsigned tainted_count = 0, type_count = 0, reads = 0;
     size_t first_function = 0;
+    bool two_pi = false;
     for (size_t i = 5; i < n && (w[i] >> 16);) { /* the variable named fp_t_tcb_3A */
         const uint32_t count = w[i] >> 16, op = w[i] & 0xffff;
         if (op == 5 && count >= 3 && i + count <= n && !strncmp((const char *)&w[i + 2], "fp_t_tcb_3A", 12))
             tainted[tainted_count++] = w[i + 1];
         if (op == 54 && !first_function)
             first_function = i;
+        two_pi |= op == 43 && count == 4 && i + count <= n && w[i + 3] == 0x40c90fdbu; /* OpConstant 6.2831855 */
         i += count;
     }
-    if (!tainted_count || !first_function)
+    if (!tainted_count || !first_function || two_pi)
         return;
     for (size_t i = 5; i < n && (w[i] >> 16);) { /* loads and image wrappers of it, then the reads */
         const uint32_t count = w[i] >> 16, op = w[i] & 0xffff;

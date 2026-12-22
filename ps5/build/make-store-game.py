@@ -20,7 +20,9 @@ by the catalog's "PPSA94011-*.zip" pattern.
 
 --package-300 adds game 3.0.0: its module as port/pokopia-game-300.elf (the runtime picks the module
 that matches the player's exefs) and the shaders only 3.0.0 has, appended to the same pack. Every
-2.0.1 shader is in 3.0.0 unchanged, so one pack serves both.
+2.0.1 shader is in 3.0.0 unchanged, so one pack serves both. The shared ones come from the 3.0.0
+package: its translator (Recompia's) is newer. The 2.0.1 one gives sin and cos the angle without the
+2 pi and misreads LOP3's operands, which left the Pokedex's models too bright (issue #9).
 """
 import argparse
 import hashlib
@@ -71,7 +73,8 @@ def read_index(source):
 
 def subset_shaders(source, keys, dest, extra=None):
     """shaders.spvpack + results.tsv holding only `keys`, each entry's bytes copied unchanged.
-    extra: another package's shaders folder; its ok shaders that `source` lacks are appended."""
+    extra: another package's shaders folder, made by a newer translator: a key it has is taken from it,
+    and its ok shaders that `source` lacks are appended."""
     dest.mkdir(parents=True, exist_ok=True)
     header, rows = read_index(source)
     col = {name: header.index(name) for name in ("hash", "status", "spv_offset", "spv_bytes")}
@@ -83,6 +86,9 @@ def subset_shaders(source, keys, dest, extra=None):
         if extra_header != header:
             raise SystemExit("the 3.0.0 package's results.tsv has other columns")
         added = sorted(k for k, f in extra_rows.items() if k not in rows and f[col["status"]] == "ok")
+        newer = {k for k, f in extra_rows.items() if f[col["status"]] == "ok"}
+        jobs = [(extra, key, extra_rows[key]) if key in newer else job for job in jobs for key in (job[1],)]
+        log(f"shaders taken from the 3.0.0 package: {sum(folder is extra for folder, _, _ in jobs)} of {len(jobs)}")
         jobs += [(extra, key, extra_rows[key]) for key in added]
         log(f"shaders only in the 3.0.0 package: {len(added)}")
     offset = 0
