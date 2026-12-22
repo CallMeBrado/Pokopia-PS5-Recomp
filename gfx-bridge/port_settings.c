@@ -52,7 +52,7 @@ void pokopia_settings_load(PokopiaSettings *settings, const char *path)
             settings->fps_counter = value != 0;
         else if (!strcmp(key, "debug_info"))
             settings->debug_info = value != 0;
-        else if (!strcmp(key, "prompts") && value <= POKOPIA_PROMPTS_NINTENDO)
+        else if (!strcmp(key, "prompts") && value <= POKOPIA_PROMPTS_XBOX)
             settings->prompts = value;
         else if (!strcmp(key, "confirm") && value <= POKOPIA_CONFIRM_CROSS)
             settings->confirm = value;
@@ -89,7 +89,7 @@ bool pokopia_settings_save(const PokopiaSettings *settings, const char *path)
     fprintf(file,
             "# Pokopia PS5 port settings (hold the touch pad in game to change them)\n"
             "fps_counter = %u\ndebug_info = %u\n"
-            "# prompts: 0 PlayStation, 1 Nintendo; confirm: 0 Circle, 1 Cross\n"
+            "# prompts: 0 PlayStation, 1 Nintendo, 2 Xbox; confirm: 0 Circle, 1 Cross\n"
             "prompts = %u\nconfirm = %u\n"
             "# frame_cap: 60, 30 or 0 (uncapped); upscaler: 0 FSR 1, 1 bilinear; sharpness: 0-4\n"
             "frame_cap = %u\nupscaler = %u\nsharpness = %u\n"

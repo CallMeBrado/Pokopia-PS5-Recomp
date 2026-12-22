@@ -21,6 +21,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
@@ -8143,9 +8144,149 @@ void call_indirect(Ctx *context, uint64_t address)
     stop("unimplemented guest call", address);
 }
 
+#if defined(POKOPIA_BOOT_PROBE) && defined(POKOPIA_GFX)
+/* 1.5.1, issue #16: the prompt beside the player ("Talk") draws the four face buttons where they sit on a Switch
+ * controller: A right, B bottom. With Cross confirming, A is the bottom button and B the right one.
+ * The layout has a set of panes for A, Y and X (large icon right, left, top), each played by its own animations; none has
+ * its large icon at the bottom. So while Cross confirms, A plays the X set's animations, and that set is turned upside
+ * down for it: large icon (A) at the bottom, B right, X top, Y left, the shade behind them flipped. For Y and X
+ * themselves only the small A and B icons trade places. Nintendo prompts keep the game's layout: their A and B are those
+ * letters. Runs where the game fills the prompt (every frame it is up), so a changed setting applies at once; which
+ * button it is for is known from the frame before. Changes nothing unless the table, the pane count and every pane's
+ * name are the expected ones. */
+enum { PROMPT_A = 1, PROMPT_PANES = 7 };
+typedef struct {
+    uint8_t slot;
+    char name[18];
+    float home[2], small_swap[2], a_bottom[2]; /* the game's place; Cross confirms: for X or Y, for A */
+    char icon, icon_a;                         /* the button drawn: the game's, and in the set turned over for A */
+} PromptPane;
+
+static const PromptPane prompt_panes[PROMPT_PANES] = {
+    {13, "0000_key_1_a_0001", {86.4f, 0}, {43.2f, -43.2f}, {43.2f, -43.2f}, 0, 0}, /* Y set */
+    {15, "0000_key_1_b_0001", {43.2f, -43.2f}, {86.4f, 0}, {86.4f, 0}, 0, 0},
+    {21, "Window_0200_base_", {-147.6f, 21.6f}, {-147.6f, 21.6f}, {-147.6f, 108.0f}, 0, 0}, /* X set: the shade */
+    {22, "0000_key_1_a_0002", {-16.8f, 21.6f}, {-60, -21.6f}, {-60, 151.2f}, 'A', 'X'},
+    {23, "0000_key_1_y_0002", {-103.2f, 21.6f}, {-103.2f, 21.6f}, {-103.2f, 108.0f}, 0, 0},
+    {24, "0000_key_1_b_0002", {-60, -21.6f}, {-16.8f, 21.6f}, {-16.8f, 108.0f}, 0, 0},
+    {27, "0000_key_1_x_0002", {-60, 64.8f}, {-60, 64.8f}, {-60, 64.8f}, 'X', 'A'},
+};
+
+/* The prompt's animation table: per set {appear, pressed, width, text pane}. Gives A the X set's row, or its own back. */
+static bool prompt_a_uses_x_set(bool wanted)
+{
+    static const int32_t own[4] = {0, 1, 2, 9}, x_set[4] = {6, 7, 8, 28};
+    const uint64_t row = (game_is_300() ? UINT64_C(0x7102986768) : UINT64_C(0x710283dad8)) + PROMPT_A * sizeof own;
+    int32_t now[4];
+    const int32_t *target = wanted ? x_set : own;
+    if (!memscan_copy(now, row, sizeof now) || (memcmp(now, own, sizeof own) && memcmp(now, x_set, sizeof x_set)))
+        return false;
+    return !memcmp(now, target, sizeof now) ||
+           memscan_copy((void *)(uintptr_t)row, (uint64_t)(uintptr_t)target, sizeof now);
+}
+
+static void cross_prompt_layout(uint64_t widget)
+{
+    /* game UI objects (as Ui::SetPaneSprite walks them; the same in 2.0.1 and 3.0.0) */
+    enum { WIDGET_PART = 0x38, WIDGET_SET = 0xa4, PART_LAYOUT = 0x10, LAYOUT_BODY = 0x28, BODY_PANES = 0x10,
+           PANES_FIRST = 0x20, PANES_COUNT = 0x92, NODE_NEXT = 8, NODE_PANE = 0x10,
+           PANE_NAME = 0xb0, PANE_GLOBAL = 0xe0, PANE_LOCAL = 0xe8, PANE_TRANSLATE = 0x130, PANE_TEXTURE = 0x1b0,
+           TEXTURE_UVS = 8, SCALE_Y = 5, TRANSLATE = 12 };
+#define FOLLOW(pointer, offset) \
+    do { \
+        const void *field_ = (pointer) ? read_guest(NULL, (pointer) + (offset), sizeof(uint64_t)) : NULL; \
+        if (!field_) \
+            return; \
+        memcpy(&(pointer), field_, sizeof(uint64_t)); \
+    } while (0)
+    uint64_t panes = widget;
+    FOLLOW(panes, WIDGET_PART);
+    FOLLOW(panes, PART_LAYOUT);
+    FOLLOW(panes, LAYOUT_BODY);
+    FOLLOW(panes, BODY_PANES);
+    const uint8_t *count = panes ? read_guest(NULL, panes + PANES_COUNT, 2) : NULL;
+    if (!count || (count[0] | count[1] << 8) != 30)
+        return;
+    struct { float *translate, *local, *global, *uvs; } pane[PROMPT_PANES] = {0};
+    size_t found = 0;
+    uint64_t node = panes;
+    FOLLOW(node, PANES_FIRST);
+    for (unsigned slot = 0; slot <= 27; ++slot) {
+        if (found < PROMPT_PANES && prompt_panes[found].slot == slot) {
+            uint64_t at = node;
+            FOLLOW(at, NODE_PANE);
+            uint64_t name = at, global = at, local = at, texture = at;
+            FOLLOW(name, PANE_NAME);
+            FOLLOW(global, PANE_GLOBAL);
+            FOLLOW(local, PANE_LOCAL);
+            const char *text = name ? read_guest(NULL, name, 17) : NULL;
+            if (!text || memcmp(text, prompt_panes[found].name, 17))
+                return;
+            pane[found].translate = write_guest(NULL, at + PANE_TRANSLATE, 2 * sizeof(float));
+            pane[found].local = local ? write_guest(NULL, local, 16 * sizeof(float)) : NULL;
+            pane[found].global = global ? write_guest(NULL, global, 16 * sizeof(float)) : NULL;
+            if (!pane[found].translate || !pane[found].local || !pane[found].global)
+                return;
+            if (prompt_panes[found].icon) {
+                FOLLOW(texture, PANE_TEXTURE);
+                pane[found].uvs = texture ? write_guest(NULL, texture + TEXTURE_UVS, 8 * sizeof(float)) : NULL;
+                if (!pane[found].uvs)
+                    return;
+            }
+            ++found;
+        }
+        FOLLOW(node, NODE_NEXT);
+    }
+#undef FOLLOW
+    const uint32_t *set = read_guest(NULL, widget + WIDGET_SET, sizeof *set);
+    if (!set || found != PROMPT_PANES)
+        return;
+    const bool wanted = pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS &&
+                        pokopia_settings.prompts != POKOPIA_PROMPTS_NINTENDO;
+    const bool cross = prompt_a_uses_x_set(wanted) && wanted;
+    const bool for_a = cross && *set == PROMPT_A;
+    for (size_t i = 0; i < found; ++i) {
+        const PromptPane *info = &prompt_panes[i];
+        const float *to = for_a ? info->a_bottom : cross ? info->small_swap : info->home;
+        for (int axis = 0; axis < 2; ++axis) {
+            pane[i].global[TRANSLATE + axis] += to[axis] - pane[i].translate[axis]; /* until the game works it out again */
+            pane[i].translate[axis] = pane[i].local[TRANSLATE + axis] = to[axis];
+        }
+        if (info->slot == 21) { /* the shade: upside down */
+            const float scale = for_a ? -1.0f : 1.0f;
+            if (pane[i].local[SCALE_Y] * scale < 0) {
+                pane[i].local[SCALE_Y] = -pane[i].local[SCALE_Y];
+                pane[i].global[SCALE_Y] = -pane[i].global[SCALE_Y];
+            }
+        }
+        if (info->icon) {
+            /* the icon's 84x84 pixels in the 1024x1024 atlas, corners TL TR BL BR */
+            const bool a = (for_a ? info->icon_a : info->icon) == 'A';
+            const float left = (a ? 240.0f : 704.0f) / 1024, top = (a ? 336.0f : 596.0f) / 1024, side = 84.0f / 1024;
+            const float uvs[8] = {left, top, left + side, top, left, top + side, left + side, top + side};
+            memcpy(pane[i].uvs, uvs, sizeof uvs);
+        }
+    }
+}
+
+/* KeyGuide::FillCrossKeyGuideA and B; both have a stop in the game modules since 1.5.0 */
+static bool cross_prompt_fill(uint64_t address)
+{
+    return game_is_300() ? address == UINT64_C(0x7100f6c540) || address == UINT64_C(0x7100f6ca00)
+                         : address == UINT64_C(0x7100e77900) || address == UINT64_C(0x7100e77dc0);
+}
+#endif
+
 #ifdef POKOPIA_BOOT_PROBE
 int nx_hook_entry(Ctx *context, uint64_t address)
 {
+#ifdef POKOPIA_GFX
+    if (cross_prompt_fill(address)) {
+        kernel_lock();
+        cross_prompt_layout(context->x[0]);
+        kernel_unlock();
+    }
+#endif
     /* 1.5.0: a mods' stop (3.0.0 address; every mapped function has one): a running mod's handler, and nothing else to
      * check when the stop is the mods' alone */
     const int mods_point = pokopia_mods_point(address);

@@ -320,7 +320,21 @@ int pokopia_font_draw(const char *text, int x, int y, float height,
     return (int)(pen - (float)x);
 }
 
-/* A small dark disc with a white PlayStation symbol, for the button legend. */
+/* The confirm button's name in texts: Cross or Circle, A with Nintendo prompts, and with Xbox
+ * prompts the Xbox letter at that button's place (A bottom, B right; 1.5.1, issue #16). */
+static const char *confirm_name(unsigned prompts, unsigned confirm)
+{
+    const bool cross = confirm == POKOPIA_CONFIRM_CROSS;
+    if (prompts == POKOPIA_PROMPTS_NINTENDO)
+        return "A";
+    if (prompts == POKOPIA_PROMPTS_XBOX)
+        return cross ? "A" : "B";
+    return cross ? "Cross" : "Circle";
+}
+
+/* A small dark disc with a white PlayStation symbol, for the button legend. The symbol names
+ * the DualSense button: x Cross (bottom), o Circle (right), s Square (left), t Triangle (top).
+ * 1.5.1: with Xbox prompts the disc shows that place's Xbox letter instead. */
 static void button_icon(const Canvas *c, int cx, int cy, int r, char symbol)
 {
     const Color dark = {60, 62, 72}, white = {255, 255, 255};
@@ -332,6 +346,18 @@ static void button_icon(const Canvas *c, int cx, int cy, int r, char symbol)
             else if (d <= (float)((r + 1) * (r + 1)))
                 put(c, cx + i, cy + j, dark, 128);
         }
+    if (pokopia_settings.prompts == POKOPIA_PROMPTS_XBOX) {
+        static const struct { char symbol; const char *letter; Color color; } xbox[] = {
+            {'x', "A", {110, 200, 80}}, {'o', "B", {240, 90, 85}}, {'s', "X", {90, 150, 240}}, {'t', "Y", {245, 200, 60}},
+        };
+        for (size_t i = 0; i < sizeof xbox / sizeof xbox[0]; ++i)
+            if (xbox[i].symbol == symbol) {
+                const float scale = (float)r / 46.0f; /* the font's capitals are about 46 px at scale 1 */
+                draw_text(c, cx - text_width(xbox[i].letter, scale) / 2, cy + r / 2, xbox[i].letter, scale,
+                          xbox[i].color);
+                return;
+            }
+    }
     const int k = r / 2, w = r / 6 > 2 ? r / 6 : 2;
     for (int t = -k; t <= k; ++t)
         for (int s = -w / 2; s <= w / 2; ++s) {
@@ -530,7 +556,8 @@ static void menu_change(PokopiaMenu *menu, int step)
         v->debug_info = !v->debug_info;
         break;
     case POKOPIA_MENU_PROMPTS:
-        v->prompts = v->prompts == POKOPIA_PROMPTS_PLAYSTATION ? POKOPIA_PROMPTS_NINTENDO : POKOPIA_PROMPTS_PLAYSTATION;
+        /* PlayStation -> Nintendo -> Xbox -> PlayStation (Left goes the other way) */
+        v->prompts = (v->prompts + (step < 0 ? 2u : 1u)) % 3u;
         break;
     case POKOPIA_MENU_CONFIRM:
         v->confirm = v->confirm == POKOPIA_CONFIRM_CIRCLE ? POKOPIA_CONFIRM_CROSS : POKOPIA_CONFIRM_CIRCLE;
@@ -613,13 +640,12 @@ static void menu_change(PokopiaMenu *menu, int step)
                      "Your game was built with the Pokopia PS5 Builder. To update it, build it again from your "
                      "newer dump (2.0.1 or 3.0.0) and copy the new game package to the PS5.");
         } else if (step > 0 && pokopia_game_files_version) {
-            const bool ps = v->prompts == POKOPIA_PROMPTS_PLAYSTATION, cross = v->confirm == POKOPIA_CONFIRM_CROSS;
             menu->notice = menu->ask_restart = true;
             snprintf(menu->notice_title, sizeof menu->notice_title, "Update your game files?");
             snprintf(menu->notice_text, sizeof menu->notice_text,
                      "Pokopia restarts to the setup screen, where you can send newer game files (2.0.1 or 3.0.0). "
                      "Save in the game first: unsaved progress is lost. %s restarts, any other button cancels.",
-                     ps ? (cross ? "Cross" : "Circle") : "A");
+                     confirm_name(v->prompts, v->confirm));
         }
         break;
     case POKOPIA_MENU_LOSSLESS: /* A or Right: import Lossless.dll from a USB drive or /data */
@@ -915,13 +941,11 @@ static PokopiaMenuState mods_page_input(PokopiaMenu *menu, uint64_t buttons, uin
     }
     if (kind == MODS_ROW_RESTART) {
         if (pressed & POKOPIA_OSK_A) {
-            const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS,
-                       ps = menu->values.prompts == POKOPIA_PROMPTS_PLAYSTATION;
             char text[300];
             snprintf(text, sizeof text,
                      "The game closes and starts again with your mod changes. Save in the game first: unsaved "
                      "progress is lost. %s restarts, any other button cancels.",
-                     ps ? (cross ? "Cross" : "Circle") : "A");
+                     confirm_name(menu->values.prompts, menu->values.confirm));
             ask(menu, "Restart the game?", text);
             menu->ask_relaunch = true;
         }
@@ -942,13 +966,11 @@ static PokopiaMenuState mods_page_input(PokopiaMenu *menu, uint64_t buttons, uin
             ask(menu, info.name, "This mod has no settings.");
         }
     } else if (info.new_code) {
-        const bool cross = menu->values.confirm == POKOPIA_CONFIRM_CROSS,
-                   ps = menu->values.prompts == POKOPIA_PROMPTS_PLAYSTATION;
         char text[300];
         snprintf(text, sizeof text,
                  "%s runs its own code inside the game, with the game's access to your saves and the network. Only "
                  "allow mods you trust. %s allows it, any other button cancels.",
-                 info.name, ps ? (cross ? "Cross" : "Circle") : "A");
+                 info.name, confirm_name(menu->values.prompts, menu->values.confirm));
         ask(menu, "Allow this mod's code?", text);
         menu->ask_allow = true;
         menu->ask_mod = (unsigned)kind;
@@ -1082,8 +1104,12 @@ static const char *menu_value(const PokopiaSettings *v, unsigned row, char *buff
     case POKOPIA_MENU_DEBUG:
         return v->debug_info ? "On" : "Off";
     case POKOPIA_MENU_PROMPTS:
-        return v->prompts == POKOPIA_PROMPTS_PLAYSTATION ? "PlayStation" : "Nintendo";
+        return v->prompts == POKOPIA_PROMPTS_PLAYSTATION ? "PlayStation"
+               : v->prompts == POKOPIA_PROMPTS_XBOX      ? "Xbox"
+                                                         : "Nintendo";
     case POKOPIA_MENU_CONFIRM:
+        if (v->prompts == POKOPIA_PROMPTS_XBOX)
+            return v->confirm == POKOPIA_CONFIRM_CIRCLE ? "B (right)" : "A (bottom)";
         return v->confirm == POKOPIA_CONFIRM_CIRCLE ? "Circle" : "Cross";
     case POKOPIA_MENU_SPEAKER:
         if (!v->speaker_volume)
@@ -1558,14 +1584,15 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     };
     const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);
-    /* 1.5.0: the tab strip, with L1 and R1 at its ends */
+    /* 1.5.0: the tab strip, with L1 and R1 (Xbox prompts: LB and RB) at its ends */
+    const bool xbox = menu->values.prompts == POKOPIA_PROMPTS_XBOX;
     {
         const Color tab_bg = {228, 231, 238}, tab_on = {48, 112, 232};
         const int ty = border + head + (int)(30 * s), th = (int)(84 * s), key_w = (int)(90 * s);
         const int tw = (w - 2 * key_w - (int)(40 * s)) / POKOPIA_MENU_TABS;
         int tx = x;
         round_rect(&c, tx, ty + (int)(14 * s), key_w, th - (int)(28 * s), (int)(12 * s), (Color){60, 62, 72});
-        draw_text(&c, tx + (key_w - text_width("L1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), "L1", 0.55f * s,
+        draw_text(&c, tx + (key_w - text_width(xbox ? "LB" : "L1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), xbox ? "LB" : "L1", 0.55f * s,
                   white);
         tx += key_w + (int)(20 * s);
         for (unsigned t = 0; t < POKOPIA_MENU_TABS; ++t, tx += tw) {
@@ -1576,7 +1603,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         }
         tx += (int)(20 * s);
         round_rect(&c, tx, ty + (int)(14 * s), key_w, th - (int)(28 * s), (int)(12 * s), (Color){60, 62, 72});
-        draw_text(&c, tx + (key_w - text_width("R1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), "R1", 0.55f * s,
+        draw_text(&c, tx + (key_w - text_width(xbox ? "RB" : "R1", 0.55f * s)) / 2, ty + th / 2 + (int)(18 * s), xbox ? "RB" : "R1", 0.55f * s,
                   white);
     }
     int y = border + head + (int)(150 * s);
@@ -1632,7 +1659,8 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
     lx += 2 * icon_r + (int)(14 * s);
     draw_text(&c, lx, legend_y + (int)(18 * s), "Close", 0.55f * s, ink);
     lx += text_width("Close", 0.55f * s) + (int)(60 * s);
-    draw_text(&c, lx, legend_y + (int)(18 * s), "Left/Right  Change    Up/Down  Select    L1/R1  Tabs", 0.55f * s,
+    draw_text(&c, lx, legend_y + (int)(18 * s), xbox ? "Left/Right  Change    Up/Down  Select    LB/RB  Tabs"
+                   : "Left/Right  Change    Up/Down  Select    L1/R1  Tabs", 0.55f * s,
               ink);
     } /* !menu->mods */
 

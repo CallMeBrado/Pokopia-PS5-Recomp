@@ -16,6 +16,11 @@ hash and to write a preview of the patched atlas.
 
 Button mapping (horizon/hid_ps4.c), by position: A=Circle, B=Cross, X=Triangle, Y=Square,
 L/R=L1/R1, ZL/ZR=L2/R2, Plus=OPTIONS, Minus=touch pad.
+
+1.5.1 (issue #16): an Xbox set for the same slots, labelled by position (south A, east B,
+west X, north Y; LB/RB/LT/RT; Menu and View). The atlas's four-dot diamonds are D-pad
+directions (a Joy-Con's D-pad is four round buttons; the camera screen uses them), so they
+stay as they are whichever button confirms.
 """
 import io
 import os
@@ -48,6 +53,12 @@ SHOULDERS = {  # label, rounded top corner on the left
     "L2": ((95, 612, 165, 672), True),    # ZL
     "R2": ((183, 612, 253, 672), False),  # ZR
 }
+
+# Xbox labels for the same slots, by the DualSense button's position.
+XBOX_DISCS = {"circle": "B", "cross": "A", "triangle": "Y", "square": "X", "options": "menu", "touchpad": "view"}
+XBOX_SHOULDERS = {"L1": "LB", "R1": "RB", "L2": "LT", "R2": "RT"}
+XBOX_INK = {"A": (60, 150, 40, 255), "B": (205, 45, 45, 255), "X": (35, 105, 200, 255), "Y": (215, 160, 0, 255)}
+
 
 
 def font(size):
@@ -156,6 +167,32 @@ def shoulder(w, h, label, left):
     return img.resize((w, h), Image.LANCZOS)
 
 
+def xbox_disc(w, h, label):
+    """The PlayStation disc shape with an Xbox label: a coloured letter, Menu or View."""
+    if label == "menu":
+        return disc(w, h, "options")
+    W, H = w * SS, h * SS
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    cx, cy, r = W / 2, H / 2, 32.5 * SS
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=EDGE)
+    ri = r - 4 * SS
+    d.ellipse((cx - ri, cy - ri, cx + ri, cy + ri), fill=FILL)
+    s = SS
+    if label == "view":  # two overlapping rounded squares
+        for ox, oy in ((-4, -4), (4, 4)):
+            k = 8 * s
+            box = (cx + ox * s - k, cy + oy * s - k, cx + ox * s + k, cy + oy * s + k)
+            if (ox, oy) == (4, 4):
+                d.rounded_rectangle(box, radius=3 * s, fill=FILL)
+            d.rounded_rectangle(box, radius=3 * s, outline=INK, width=int(4 * s))
+    else:
+        f = font(40 * s)
+        box = d.textbbox((0, 0), label, font=f)
+        d.text((cx - (box[2] + box[0]) / 2, cy - (box[3] + box[1]) / 2), label, font=f, fill=XBOX_INK[label])
+    return img.resize((w, h), Image.LANCZOS)
+
+
 # ------------------------------------------------------------------ BC7 mode 6
 WEIGHTS = np.array([0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64])
 
@@ -246,6 +283,47 @@ def fnv64(data):
     return h
 
 
+def block_entry(name, region, image):
+    X0, Y0, X1, Y1 = region
+    return (name, X0, Y0, X1 - X0, Y1 - Y0, encode(image))
+
+
+def slot_entries(prefix, draw_disc, draw_shoulder):
+    """One glyph per atlas slot, in the order of DISCS then SHOULDERS (the bridge swaps the first two)."""
+    out = []
+    boxes = [(n, b, lambda w, h, n=n: draw_disc(w, h, n)) for n, b in DISCS.items()]
+    boxes += [(l, b, lambda w, h, l=l, lt=lt: draw_shoulder(w, h, l, lt)) for l, (b, lt) in SHOULDERS.items()]
+    for name, (x0, y0, x1, y1), draw in boxes:
+        X0, Y0, X1, Y1 = x0 // 4 * 4, y0 // 4 * 4, -(-x1 // 4) * 4, -(-y1 // 4) * 4
+        tile = Image.new("RGBA", (X1 - X0, Y1 - Y0), (0, 0, 0, 0))
+        tile.paste(draw(x1 - x0, y1 - y0), (x0 - X0, y0 - Y0))
+        out.append(block_entry(f"{prefix}_{name}", (X0, Y0, X1, Y1), tile))
+    return out
+
+
+def apply(atlas_blocks, entries):
+    for _, x, y, w, h, blocks in entries:
+        bw = w // 4
+        for row in range(h // 4):
+            start = ((y // 4 + row) * (ATLAS // 4) + x // 4) * 16
+            atlas_blocks[start:start + bw * 16] = blocks[row * bw * 16:(row + 1) * bw * 16]
+
+
+def preview(atlas_blocks, path):
+    patched = decode_dds(bytes(atlas_blocks), ATLAS, ATLAS)
+    bg = Image.new("RGBA", patched.size, (60, 60, 60, 255))
+    bg.alpha_composite(patched)
+    bg.convert("RGB").save(path)
+
+
+def write_table(f, table, entries):
+    f.write("\nstatic const struct {\n    uint16_t x, y, width, height; /* pixels, multiples of 4 */\n"
+            f"    const uint8_t *blocks;\n}} {table}[] = {{\n")
+    for name, x, y, w, h, _ in entries:
+        f.write(f"    {{{x}, {y}, {w}, {h}, {name}}},\n")
+    f.write("};\n")
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -253,54 +331,38 @@ def main():
     assert raw[:4] == b"PDMP"
     w, h, fmt, texel = struct.unpack("<4I", raw[4:20])
     assert (w, h, fmt) == (ATLAS, ATLAS, 145), (w, h, fmt)
-    atlas_blocks = bytearray(raw[20:20 + ATLAS * ATLAS])
-    atlas_hash = fnv64(bytes(atlas_blocks))
+    original = bytes(raw[20:20 + ATLAS * ATLAS])
+    atlas_hash = fnv64(original)
 
-    patches = []
-    for name, box in DISCS.items():
-        patches.append((name, box, lambda w, h, n=name: disc(w, h, n)))
-    for label, (box, left) in SHOULDERS.items():
-        patches.append((label, box, lambda w, h, l=label, lt=left: shoulder(w, h, l, lt)))
+    ps = slot_entries("ps_glyph", disc, shoulder)
+    xbox = slot_entries("xb_glyph", lambda w, h, n: xbox_disc(w, h, XBOX_DISCS[n]),
+                        lambda w, h, l, lt: shoulder(w, h, XBOX_SHOULDERS[l], lt))
 
-    entries = []
-    preview_parts = []
-    for name, (x0, y0, x1, y1), draw in patches:
-        X0, Y0, X1, Y1 = x0 // 4 * 4, y0 // 4 * 4, -(-x1 // 4) * 4, -(-y1 // 4) * 4
-        icon = draw(x1 - x0, y1 - y0)
-        tile = Image.new("RGBA", (X1 - X0, Y1 - Y0), (0, 0, 0, 0))
-        tile.paste(icon, (x0 - X0, y0 - Y0))
-        blocks = encode(tile)
-        entries.append((name, X0, Y0, X1 - X0, Y1 - Y0, blocks))
-        bw = (X1 - X0) // 4
-        for row in range((Y1 - Y0) // 4):
-            start = ((Y0 // 4 + row) * (ATLAS // 4) + X0 // 4) * 16
-            atlas_blocks[start:start + bw * 16] = blocks[row * bw * 16:(row + 1) * bw * 16]
-        preview_parts.append(tile)
-
-    patched = decode_dds(bytes(atlas_blocks), ATLAS, ATLAS)
-    bg = Image.new("RGBA", patched.size, (60, 60, 60, 255))
-    bg.alpha_composite(patched)
-    preview = os.path.join(os.path.dirname(sys.argv[1]), "atlas-ps.png")
-    bg.convert("RGB").save(preview)
+    here = os.path.dirname(sys.argv[1])
+    previews = []
+    for name, sets in (("atlas-ps.png", [ps]), ("atlas-xbox.png", [xbox])):
+        blocks = bytearray(original)
+        for entries in sets:
+            apply(blocks, entries)
+        previews.append(os.path.join(here, name))
+        preview(blocks, previews[-1])
 
     with open(OUT, "w", newline="\n") as f:
         f.write("/* GENERATED by ps5/scripts/gen-ps-glyphs.py - do not edit.\n"
-                " * PlayStation button glyphs (drawn by that script, BC7 blocks) patched over\n"
+                " * PlayStation and Xbox button glyphs (drawn by that script, BC7 blocks) patched over\n"
                 " * the Switch glyphs of the game's 1024x1024 BC7 UI icon atlas. */\n"
                 "#ifndef POKOPIA_PS_BUTTON_GLYPHS_H\n#define POKOPIA_PS_BUTTON_GLYPHS_H\n\n#include <stdint.h>\n\n")
         f.write(f"/* FNV-1a over the atlas's level-0 BC7 blocks as 64-bit words. */\n"
                 f"#define PS_GLYPH_ATLAS_HASH UINT64_C({atlas_hash:#018x})\n#define PS_GLYPH_ATLAS_SIZE {ATLAS}\n\n")
-        for name, x, y, w, h, blocks in entries:
-            f.write(f"static const uint8_t ps_glyph_{name}[{len(blocks)}] = {{\n")
+        for name, x, y, w, h, blocks in ps + xbox:
+            f.write(f"static const uint8_t {name}[{len(blocks)}] = {{\n")
             for i in range(0, len(blocks), 16):
                 f.write("    " + ", ".join(f"0x{b:02x}" for b in blocks[i:i + 16]) + ",\n")
             f.write("};\n")
-        f.write("\nstatic const struct {\n    uint16_t x, y, width, height; /* pixels, multiples of 4 */\n"
-                "    const uint8_t *blocks;\n} ps_glyph_patches[] = {\n")
-        for name, x, y, w, h, _ in entries:
-            f.write(f"    {{{x}, {y}, {w}, {h}, ps_glyph_{name}}},\n")
-        f.write("};\n\n#endif\n")
-    print(f"hash {atlas_hash:#018x}; wrote {OUT} and {preview}")
+        write_table(f, "ps_glyph_patches", ps)
+        write_table(f, "xb_glyph_patches", xbox)
+        f.write("\n#endif\n")
+    print(f"hash {atlas_hash:#018x}; wrote {OUT} and {', '.join(previews)}")
 
 
 if __name__ == "__main__":

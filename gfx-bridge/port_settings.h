@@ -7,7 +7,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 
-enum { POKOPIA_PROMPTS_PLAYSTATION, POKOPIA_PROMPTS_NINTENDO };
+enum { POKOPIA_PROMPTS_PLAYSTATION, POKOPIA_PROMPTS_NINTENDO, POKOPIA_PROMPTS_XBOX }; /* Xbox: 1.5.1, issue #16 */
 enum { POKOPIA_CONFIRM_CIRCLE, POKOPIA_CONFIRM_CROSS };
 enum { POKOPIA_UPSCALER_FSR, POKOPIA_UPSCALER_BILINEAR };
 enum { POKOPIA_SHARPNESS_LEVELS = 5 };
@@ -18,7 +18,7 @@ enum { POKOPIA_FRAMEGEN_OFF, POKOPIA_FRAMEGEN_MIHAWK, POKOPIA_FRAMEGEN_LOSSLESS,
 typedef struct {
     bool fps_counter;   /* FPS counter, top right */
     bool debug_info;    /* the developer box, top left */
-    unsigned prompts;   /* button glyphs: PlayStation or the game's Nintendo ones */
+    unsigned prompts;   /* button glyphs: PlayStation, the game's Nintendo ones, or Xbox (labelled by position) */
     unsigned confirm;   /* the PlayStation button that acts as A: Circle (right) or Cross (bottom) */
     unsigned frame_cap; /* 60, 30, or 0: uncapped (up to the display's refresh, 120 Hz where it runs at 120) */
     unsigned upscaler;  /* FSR 1 or bilinear */

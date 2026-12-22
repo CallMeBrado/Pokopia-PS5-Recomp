@@ -442,17 +442,22 @@ static uint8_t *ps_glyph_patch(const PokopiaVkTexture *texture, VkFormat format,
     if (pokopia_settings.prompts == POKOPIA_PROMPTS_NINTENDO)
         return NULL;
     const bool cross = pokopia_settings.confirm == POKOPIA_CONFIRM_CROSS;
-    _Static_assert(sizeof ps_glyph_patches[0] == sizeof(GlyphPatch) && sizeof ps_title_patches[0] == sizeof(GlyphPatch) &&
-                       sizeof ps_title_patches_cross[0] == sizeof(GlyphPatch),
+    const bool xbox = pokopia_settings.prompts == POKOPIA_PROMPTS_XBOX; /* 1.5.1, issue #16 */
+    _Static_assert(sizeof ps_glyph_patches[0] == sizeof(GlyphPatch) && sizeof xb_glyph_patches[0] == sizeof(GlyphPatch) &&
+                       sizeof ps_title_patches[0] == sizeof(GlyphPatch) && sizeof ps_title_patches_cross[0] == sizeof(GlyphPatch) &&
+                       sizeof xb_title_patches[0] == sizeof(GlyphPatch) && sizeof xb_title_patches_cross[0] == sizeof(GlyphPatch),
                    "patch tables share one layout");
-    GlyphPatch atlas[sizeof ps_glyph_patches / sizeof ps_glyph_patches[0]];
+    _Static_assert(sizeof ps_glyph_patches == sizeof xb_glyph_patches, "the Xbox set covers the same slots");
+    enum { SLOTS = sizeof ps_glyph_patches / sizeof ps_glyph_patches[0] };
+    GlyphPatch atlas[SLOTS];
     const GlyphPatch *patches;
     size_t count;
     if (hash == PS_GLYPH_ATLAS_HASH) {
-        memcpy(atlas, ps_glyph_patches, sizeof atlas);
-        count = sizeof atlas / sizeof atlas[0];
+        memcpy(atlas, xbox ? (const void *)xb_glyph_patches : (const void *)ps_glyph_patches, SLOTS * sizeof atlas[0]);
+        count = SLOTS;
         /* The first two are A (right) and B (bottom), both 68x68: with Cross
-         * confirming, A shows Cross and B shows Circle. */
+         * confirming, A shows Cross (Xbox A) and B shows Circle (Xbox B). The
+         * four-dot diamonds are D-pad directions and stay the game's own. */
         if (cross) {
             const uint8_t *a = atlas[0].blocks;
             atlas[0].blocks = atlas[1].blocks;
@@ -460,7 +465,9 @@ static uint8_t *ps_glyph_patch(const PokopiaVkTexture *texture, VkFormat format,
         }
         patches = atlas;
     } else {
-        patches = (const GlyphPatch *)(cross ? (const void *)ps_title_patches_cross : (const void *)ps_title_patches);
+        const void *title = xbox ? (cross ? (const void *)xb_title_patches_cross : (const void *)xb_title_patches)
+                                 : (cross ? (const void *)ps_title_patches_cross : (const void *)ps_title_patches);
+        patches = (const GlyphPatch *)title;
         count = 1;
     }
     uint8_t *patched = malloc(bytes);
