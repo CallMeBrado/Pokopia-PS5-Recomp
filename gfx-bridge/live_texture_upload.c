@@ -3,6 +3,7 @@
 #include "live_texture_upload.h"
 #include "vk_ledger.h"
 #include "vk_flush.h"
+#include "ps_badge_glyphs.h"
 #include "ps_button_glyphs.h"
 #include "ps_title_glyphs.h"
 #include "port_settings.h"
@@ -426,14 +427,17 @@ static void glyph_texture_seen(const PokopiaVkTexture *texture)
 static uint8_t *ps_glyph_patch(const PokopiaVkTexture *texture, VkFormat format, VkExtent2D extent, uint32_t mip,
                                uint32_t layers, const uint8_t *linear, size_t bytes)
 {
-    enum { BLOCK = 16, ROW_BLOCKS = PS_GLYPH_ATLAS_SIZE / 4 };
-    _Static_assert(PS_GLYPH_ATLAS_SIZE == PS_TITLE_TEXTURE_SIZE, "both patched textures are 1024x1024");
-    if (mip || layers != 1 || extent.width != PS_GLYPH_ATLAS_SIZE || extent.height != PS_GLYPH_ATLAS_SIZE ||
+    enum { BLOCK = 16 };
+    _Static_assert(PS_GLYPH_ATLAS_SIZE == PS_TITLE_TEXTURE_SIZE, "both of these textures are 1024x1024");
+    const bool sheet = extent.width == PS_BADGE_SHEET_WIDTH && extent.height == PS_BADGE_SHEET_HEIGHT;
+    const size_t row_blocks = extent.width / 4;
+    if (mip || layers != 1 ||
+        (!sheet && (extent.width != PS_GLYPH_ATLAS_SIZE || extent.height != PS_GLYPH_ATLAS_SIZE)) ||
         (format != VK_FORMAT_BC7_UNORM_BLOCK && format != VK_FORMAT_BC7_SRGB_BLOCK) ||
-        bytes != (size_t)ROW_BLOCKS * ROW_BLOCKS * BLOCK)
+        bytes != row_blocks * (extent.height / 4) * BLOCK)
         return NULL;
     const uint64_t hash = glyph_atlas_hash(linear, bytes);
-    if (hash != PS_GLYPH_ATLAS_HASH && hash != PS_TITLE_TEXTURE_HASH)
+    if (sheet ? hash != PS_BADGE_SHEET_HASH : hash != PS_GLYPH_ATLAS_HASH && hash != PS_TITLE_TEXTURE_HASH)
         return NULL;
     glyph_texture_seen(texture);
     if (hash == PS_TITLE_TEXTURE_HASH)
@@ -452,7 +456,16 @@ static uint8_t *ps_glyph_patch(const PokopiaVkTexture *texture, VkFormat format,
     GlyphPatch atlas[SLOTS];
     const GlyphPatch *patches;
     size_t count;
-    if (hash == PS_GLYPH_ATLAS_HASH) {
+    if (sheet) {
+        /* 1.5.1: the PC menu's "Complete!" badge has the A drawn in (gen-ps-badge.py).
+         * With Xbox prompts and A confirming the game's own A is right. */
+        if (xbox && cross)
+            return NULL;
+        atlas[0] = (GlyphPatch){PS_BADGE_X, PS_BADGE_Y, PS_BADGE_SIZE, PS_BADGE_SIZE,
+                                xbox ? ps_badge_xbox_b : cross ? ps_badge_cross : ps_badge_circle};
+        patches = atlas;
+        count = 1;
+    } else if (hash == PS_GLYPH_ATLAS_HASH) {
         memcpy(atlas, xbox ? (const void *)xb_glyph_patches : (const void *)ps_glyph_patches, SLOTS * sizeof atlas[0]);
         count = SLOTS;
         /* The first two are A (right) and B (bottom), both 68x68: with Cross
@@ -478,7 +491,7 @@ static uint8_t *ps_glyph_patch(const PokopiaVkTexture *texture, VkFormat format,
         const size_t x = patches[i].x / 4, y = patches[i].y / 4;
         const size_t width = patches[i].width / 4, height = patches[i].height / 4;
         for (size_t row = 0; row < height; ++row)
-            memcpy(patched + ((y + row) * ROW_BLOCKS + x) * BLOCK, patches[i].blocks + row * width * BLOCK,
+            memcpy(patched + ((y + row) * row_blocks + x) * BLOCK, patches[i].blocks + row * width * BLOCK,
                    width * BLOCK);
     }
     return patched;

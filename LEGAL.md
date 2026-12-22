@@ -14,7 +14,7 @@ The screenshots in the README document the port running on PS5. The repository d
 contain extracted game code, data, art, audio, text, shaders or keys, and none will be
 accepted. The PlayStation button glyphs and the on-screen keyboard are drawn by scripts
 in this repository (`ps5/scripts/gen-ps-glyphs.py`, `ps5/scripts/gen-ps-title.py`,
-`ps5/scripts/gen-osk-font.py`).
+`ps5/scripts/gen-ps-badge.py`, `ps5/scripts/gen-osk-font.py`).
 
 The RecompStore release (`PPSA94011-<version>.zip`) contains the port's runtime, the game's
 code recompiled for the PS5's CPU and the game's shaders translated for its GPU, as other

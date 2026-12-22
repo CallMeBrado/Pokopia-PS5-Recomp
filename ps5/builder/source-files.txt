@@ -68,6 +68,7 @@ gfx-bridge/osk_font.h
 gfx-bridge/port_settings.c
 gfx-bridge/port_settings.h
 gfx-bridge/ps_banner.h
+gfx-bridge/ps_badge_glyphs.h
 gfx-bridge/ps_button_glyphs.h
 gfx-bridge/ps_title_glyphs.h
 gfx-bridge/romfs.c
