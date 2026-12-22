@@ -70,8 +70,8 @@ DOWNLOADS = {
     # world white with black objects (issue #6).
     "extra_shaders": ("https://github.com/CallMeBrado/Pokopia-PS5-Recomp/releases/download/extra-shaders-1/extra-shaders-1.zip",
                       "6a3fcd7836e7782f23e355cdc05c3e22683c8c522d3326169542b79a47f8fba3", "extra-shaders-1.zip"),
-    # Game 3.0.0: Recompia (Dittobyte/Recompia, GPL-3.0) carries the lifter and shader tools that know 3.0.0's main
-    # and shaders (switch2-recomp stopped at 2.0.1). Only its tools folder is used.
+    # Recompia (Dittobyte/Recompia, GPL-3.0): the shader tools for both games, and for 3.0.0 the lifter that knows its
+    # main (switch2-recomp stopped at 2.0.1). Only its tools folder is used.
     "recompia": ("https://github.com/Dittobyte/Recompia/releases/download/v0.25.5/Recompia-0.25.5-windows-x64.zip",
                  "569cb2a961ce74a49c21f1fe5053ceb0ee1a8b62c9cd6facc4116774a09e9387", "Recompia-0.25.5-windows-x64.zip"),
     "ufs2tool": ("https://github.com/SvenGDK/UFS2Tool/releases/download/v4.1/win-x64-selfcontained.zip",
@@ -444,28 +444,30 @@ class Builder:
                 raise Fail(f"{self.recomp / need} is missing; delete {self.recomp} and run again.")
         self.zig = self.recomp / "tools/build/zig/zig.exe"
         self.release_recomp = self.recomp / "tools/build/recomp"
-        self.recompia = None
-        if self.identify()["key"] == "300":
-            # 3.0.0: Recompia's lifter (main), shader tools and recomp headers, from its release's tools folder
-            self.recompia = self.cache / "Recompia-0.25.5"
-            if not (self.recompia / ".complete").exists():
-                archive = self.fetch("recompia")
-                progress("tools", 0, 1, "Unpacking Recompia's tools (game 3.0.0)")
-                if self.recompia.exists():
-                    shutil.rmtree(self.recompia)
-                with zipfile.ZipFile(archive) as z:
-                    keep = ("tools/build/recomp/", "tools/shaders/", "tools/spirv_harness/", "tools/build/dump_hashes.json")
-                    members = [m for m in z.infolist() if m.filename.split("/", 1)[-1].startswith(keep)]
-                    for i, member in enumerate(members):
-                        if i % 50 == 0:
-                            self.runner.check()
-                            progress("tools", i, len(members), f"Unpacking Recompia's tools: {i} of {len(members)} files")
-                        z.extract(member, self.cache)
-                (self.recompia / ".complete").write_text("ok\n")
-            for need in ("tools/build/recomp/nxrecomp", "tools/build/recomp/include", "tools/spirv_harness/spirv_harness.exe",
-                         "tools/shaders/extract_corpus.py"):
-                if not (self.recompia / need).exists():
-                    raise Fail(f"{self.recompia / need} is missing; delete {self.recompia} and run again.")
+        # Recompia's tools, from its release's tools folder: the shader tools for both games (1.5.1: Pokopia PC 0.1.1's
+        # give sin and cos the angle without the 2 pi and misread LOP3's operands, issue #9), and for 3.0.0 its lifter
+        # (main) and recomp headers too
+        recompia = self.cache / "Recompia-0.25.5"
+        if not (recompia / ".complete").exists():
+            archive = self.fetch("recompia")
+            progress("tools", 0, 1, "Unpacking Recompia's tools")
+            if recompia.exists():
+                shutil.rmtree(recompia)
+            with zipfile.ZipFile(archive) as z:
+                keep = ("tools/build/recomp/", "tools/shaders/", "tools/spirv_harness/", "tools/build/dump_hashes.json")
+                members = [m for m in z.infolist() if m.filename.split("/", 1)[-1].startswith(keep)]
+                for i, member in enumerate(members):
+                    if i % 50 == 0:
+                        self.runner.check()
+                        progress("tools", i, len(members), f"Unpacking Recompia's tools: {i} of {len(members)} files")
+                    z.extract(member, self.cache)
+            (recompia / ".complete").write_text("ok\n")
+        for need in ("tools/build/recomp/nxrecomp", "tools/build/recomp/include", "tools/spirv_harness/spirv_harness.exe",
+                     "tools/shaders/extract_corpus.py"):
+            if not (recompia / need).exists():
+                raise Fail(f"{recompia / need} is missing; delete {recompia} and run again.")
+        self.shader_tools = recompia / "tools"
+        self.recompia = recompia if self.identify()["key"] == "300" else None   # the lifter and headers: 3.0.0 only
         self.env["ZIG_GLOBAL_CACHE_DIR"] = str(self.work / "zig-cache")
         self.env["ZIG_LOCAL_CACHE_DIR"] = str(self.work / "zig-cache")
 
@@ -595,9 +597,18 @@ class Builder:
         self.mark("generate")
 
     # --- shaders ------------------------------------------------------------------------------
+    def shader_step(self):
+        """2.0.1's step (and its folders) have their own name since 1.5.1: a work folder from before has shaders from
+        the old translator, and they are made again."""
+        return "shaders" if self.recompia else "shaders-2"
+
     def shaders(self):
-        if self.is_done("shaders"):
+        step = self.shader_step()
+        again = step.removeprefix("shaders")
+        if self.is_done(step):
             return
+        for later in ("build", "package", "store"):   # finished with another pack: they hold a copy of it
+            (self.done_dir / later).unlink(missing_ok=True)
         (self.done_dir / "extra-shaders-1").unlink(missing_ok=True)   # a new pack needs them added again
         if self.shader_pack:
             pack = self.work / "shaders"
@@ -608,10 +619,10 @@ class Builder:
                     os.link(self.shader_pack / name, pack / name)
                 except OSError:
                     shutil.copy2(self.shader_pack / name, pack / name)
-            self.mark("shaders")
+            self.mark(step)
             return
-        corpus, spirv, pack = self.work / "corpus", self.work / "spirv", self.work / "shaders"
-        tools = (self.recompia or self.recomp) / "tools"    # 3.0.0: Recompia's shader tools know its shaders
+        corpus, spirv, pack = self.work / f"corpus{again}", self.work / f"spirv{again}", self.work / "shaders"
+        tools = self.shader_tools
         if not (corpus / ".complete").exists():
             progress("shaders", 0, 3, "Finding the game's shaders")
             if corpus.exists():
@@ -651,7 +662,7 @@ class Builder:
         if not self.keep:
             shutil.rmtree(spirv, ignore_errors=True)
             shutil.rmtree(corpus, ignore_errors=True)
-        self.mark("shaders")
+        self.mark(step)
 
     def extra_shaders(self):
         """Append the shaders of the extra-shaders pack that the game's own pack lacks (entries copied as they are,
@@ -992,18 +1003,18 @@ class Builder:
         stamp = {"format": FORMAT, "main_build_id": self.identify()["key"], "dump": str(self.nup or self.dump)}
         old = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.exists() else None
         if old != stamp:
-            for d in ("src", "lift", "corpus", "spirv", "shaders", "build", "title"):
+            for d in ("src", "lift", "corpus", "spirv", "corpus-2", "spirv-2", "shaders", "build", "title"):
                 shutil.rmtree(self.work / d, ignore_errors=True)
             for marker in list(self.done_dir.glob("*")) if self.done_dir.exists() else []:
                 if marker.name != "verify":
                     marker.unlink()
             stamp_path.write_text(json.dumps(stamp, indent=1), encoding="utf-8")
         fs = filesystem(self.work)
-        if fs and fs != "NTFS" and not self.is_done("shaders"):
+        if fs and fs != "NTFS" and not self.is_done(self.shader_step()):
             say("log", f"The temporary files are on a {fs} drive ({self.work}). Translating the shaders writes hundreds "
                        "of thousands of small files, which is many times slower there than on NTFS: pick a temporary "
                        "folder on an NTFS drive if you can.")
-        if free_gib(self.work) < 45 and not self.is_done("shaders"):
+        if free_gib(self.work) < 45 and not self.is_done(self.shader_step()):
             say("log", f"Only {free_gib(self.work):.0f} GiB free for the temporary files; the build needs about 45 GiB "
                        "while it runs (the finished title is about 15 GiB).")
         t0 = time.time()
