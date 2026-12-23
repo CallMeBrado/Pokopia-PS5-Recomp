@@ -3,6 +3,7 @@
 #include "nvn_guest_layout.h"
 #include "vk_program.h"
 #include "vk_flush.h"
+#include "port_settings.h"
 
 #include <limits.h>
 #include <math.h>
@@ -3015,6 +3016,20 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
                 patched_uniform(&draw.uniforms[u], u, screen_constants[u]);
         }
     }
+    /* Render resolution: local lights with an image of their own (a computer's screen, a70f6d6ec6d4eb29/
+     * 1bc278d7b83f8702) are drawn into a target that stays 1920x1080, and fetch the scene's depth and normals at
+     * their own pixel positions. At any other render size those belong to another place, and the light fell on the
+     * floor as displaced, hard-edged shapes. Scale the fetches from render-size textures (none change at 1080p). */
+    if (draw.target && draw.target->extent.width == 1920 && draw.target->extent.height == 1080 &&
+        pokopia_render_height_running != 1080 && draw.viewport.x == 0 && draw.viewport.width == 1920.0f)
+        for (uint32_t i = 0; i < draw.texture_count; ++i) {
+            const PokopiaVkTexture *texture = draw.textures[i].texel ? NULL : draw.textures[i].texture;
+            if (texture && texture->extent.height == pokopia_render_height_running &&
+                texture->extent.width == pokopia_render_height_running * 16 / 9) {
+                draw.textures[i].fetch_scale = (float)pokopia_render_height_running / 1080.0f;
+                draw.fetch_scaled = true;
+            }
+        }
     draw.cull_mode = (VkCullModeFlags)(record->cull & 3); /* NVN Face NONE/FRONT/BACK/FRONT_AND_BACK */
     draw.front_face = state->front_face;
     draw.color_write_mask = state->color_write_mask;

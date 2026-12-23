@@ -1160,6 +1160,22 @@ bool pokopia_live_generic_direct(const void *data, size_t bytes)
     return index < guest_window_count && address + bytes <= guest_windows[index].base + guest_windows[index].size;
 }
 
+/* The support buffer of a draw with textures of another scale; all others share the slot's own. */
+static void generic_scaled_support(uint8_t *support, const PokopiaGenericDraw *draw)
+{
+    memset(support, 0, SUPPORT_BUFFER_BYTES);
+    float scales[73];
+    for (unsigned i = 0; i < 73; ++i)
+        scales[i] = 1.0f;
+    for (uint32_t i = 0; i < draw->texture_count; ++i) {
+        const uint32_t slot = draw->textures[i].binding - 128u; /* textures are bound from 128; scale 0 is the target's */
+        if (draw->textures[i].fetch_scale > 0 && slot < 72)
+            scales[slot + 1] = draw->textures[i].fetch_scale;
+    }
+    for (unsigned i = 0; i < 73; ++i)
+        memcpy(support + 0xc0 + i * 16, &scales[i], sizeof scales[i]);
+}
+
 static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFunctions *fn,
                                const PokopiaGenericDraw *draw, GenericWork *work)
 {
@@ -1205,6 +1221,11 @@ static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFuncti
         bytes += draw->indices.bytes;
         pokopia_generic_upload_bytes[2] += draw->indices.bytes;
     }
+    size_t scaled_support = 0;
+    if (draw->fetch_scaled) {
+        scaled_support = bytes = generic_align(bytes, uniform_align);
+        bytes += SUPPORT_BUFFER_BYTES;
+    }
     const VkDevice device = adapter->device;
     /* Each slot reserves an immutable support uniform before its draw data. */
     const size_t arena_align = uniform_align > 256 ? uniform_align : 256;
@@ -1234,6 +1255,8 @@ static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFuncti
     const VkDeviceSize base = generic_align((size_t)generic_batch.arena_used, arena_align);
     work->support_offset = half * generic_slot;
     const VkDeviceSize place = work->support_offset + first + base;
+    if (draw->fetch_scaled)
+        work->support_offset = place + scaled_support;
     for (uint32_t i = 0; i < draw->uniform_count; ++i)
         if (!work->uniform_buffers[i])
             work->uniform_offsets[i] += place;
@@ -1267,6 +1290,8 @@ static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFuncti
                                                         draw->streams[i].bytes);
         if (!work->index_buffer)
             work->index_offset = generic_place(base, work->index_offset, draw->indices.data, draw->indices.bytes);
+        if (draw->fetch_scaled)
+            generic_scaled_support(base + work->support_offset, draw);
         if (!generic_shared.coherent) {
             const VkMappedMemoryRange range = {
                 .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = generic_shared.memory, .size = VK_WHOLE_SIZE,
@@ -1319,6 +1344,8 @@ static VkResult generic_upload(const PokopiaVkAdapter *adapter, const DrawFuncti
             memcpy(out + work->stream_offsets[i], draw->streams[i].data, draw->streams[i].bytes);
     if (draw->indices.bytes && !work->index_buffer)
         memcpy(out + work->index_offset, draw->indices.data, draw->indices.bytes);
+    if (draw->fetch_scaled)
+        generic_scaled_support(out + work->support_offset, draw);
     if (!coherent) {
         const VkMappedMemoryRange range = {
             .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = work->memory, .size = VK_WHOLE_SIZE,

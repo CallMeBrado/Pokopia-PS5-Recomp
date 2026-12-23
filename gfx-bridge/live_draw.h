@@ -88,6 +88,8 @@ typedef struct {
     /* Where the texel buffer's data lies in the imported guest heap when it is read in place there (a cached view
      * over the guest memory, as vertex data since R78); NULL: the texel object's own copy (texel->view). */
     const void *texel_data;
+    /* Texel fetches at the draw's own pixel positions are multiplied by this (support buffer render scale); 0 means 1. */
+    float fetch_scale;
 } PokopiaGenericTexture;
 
 typedef struct {
@@ -129,6 +131,7 @@ typedef struct {
     /* R73: NVN fill polygon offset as Vulkan depth bias (factor, units). */
     bool depth_bias;
     float depth_bias_factor, depth_bias_units;
+    bool fetch_scaled; /* some texture has a fetch_scale */
 } PokopiaGenericDraw;
 
 /* R73: general compute dispatch (see live_draw_generic.inc). */
