@@ -52,6 +52,7 @@ VkResult nvn_texture_upload_footprint(VkFormat format, VkExtent2D extent, size_t
         result.bytes_per_block = 1;
         break;
     case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_R8G8_UNORM: /* the video player's colour plane */
         result.block_extent = (VkExtent2D){1, 1};
         result.bytes_per_block = 2;
         break;

@@ -1313,3 +1313,63 @@ VkResult pokopia_live_texture_prepare_sample(PokopiaLiveTextureUpload *upload, c
     }
     return result;
 }
+
+VkResult pokopia_live_texture_copy_rows(PokopiaLiveTextureUpload *upload, const NvnFrontTextureInfo *info,
+                                        uint32_t level, uint32_t layer, VkRect2D area, const uint8_t *rows, size_t row)
+{
+    PokopiaVkTexture *texture = info->native;
+    const VkExtent2D mip = {texture->extent.width >> level ? texture->extent.width >> level : 1,
+                            texture->extent.height >> level ? texture->extent.height >> level : 1};
+    NvnTextureFootprint footprint;
+    if (texture->aspects != VK_IMAGE_ASPECT_COLOR_BIT ||
+        nvn_texture_upload_footprint(texture->format, area.extent, 0, &footprint) != VK_SUCCESS ||
+        footprint.block_extent.width != 1)
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    const bool only = info->create_info.config.levels <= 1 && texture->array_layers <= 1;
+    const bool whole = only && area.extent.width == mip.width && area.extent.height == mip.height;
+    /* What this copy leaves alone must have its contents first. */
+    if (texture->deferred || (texture->layout == VK_IMAGE_LAYOUT_UNDEFINED && !whole))
+        pokopia_live_texture_prepare_sample(upload, info);
+    if (texture->deferred || !texture->backing.image || (texture->layout == VK_IMAGE_LAYOUT_UNDEFINED && !whole))
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    Shadow *const shadow = shadow_find(texture);
+    if (shadow)
+        shadow->serial = 0;
+
+    /* In bands that fit the open batch's ring: a video fills two textures 30 times a second, and an upload of its
+     * own waits for the GPU. */
+    const size_t packed = footprint.row_bytes;
+    const uint32_t most = packed < INLINE_MAX ? (uint32_t)(INLINE_MAX / packed) : 1;
+    uint8_t *const band = row == packed ? NULL : malloc(packed * (most < area.extent.height ? most : area.extent.height));
+    if (row != packed && !band)
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = VK_SUCCESS;
+    for (uint32_t y = 0; y < area.extent.height && result == VK_SUCCESS; y += most) {
+        const uint32_t count = area.extent.height - y < most ? area.extent.height - y : most;
+        const uint8_t *from = rows + y * row;
+        if (band) {
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(band + i * packed, from + i * row, packed);
+            from = band;
+        }
+        const NvnTextureImageState before = {texture->layout, texture->stages, texture->access};
+        const NvnTextureUploadRegion region = {
+            .image = texture->backing.image, .format = texture->format, .mip_extent = mip, .mip_level = level,
+            .array_layer = layer, .layer_count = 1, .offset = {area.offset.x, area.offset.y + (int32_t)y},
+            .extent = {area.extent.width, count},
+            /* One level or layer of several goes back to the state they share. */
+            .before = before, .after = only ? sampled_texture_state : before,
+        };
+        inline_allowed = true;
+        result = stage_region(upload, &region, from, packed * count);
+        inline_allowed = false;
+        if (result == VK_SUCCESS) {
+            texture->layout = region.after.layout;
+            texture->stages = region.after.stages;
+            texture->access = region.after.access;
+            texture->render_serial = 0;
+        }
+    }
+    free(band);
+    return result;
+}

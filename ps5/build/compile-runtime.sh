@@ -16,7 +16,7 @@ c_sources=(
    horizon/heap.c horizon/transfer_memory.c horizon/stack_map.c horizon/heap_stack_alias.c
    horizon/thread.c horizon/event.c horizon/key_sync.c boot/r41-cold-check/boot_budget.c boot/host.c
    gfx-bridge/vk_adapter.c gfx-bridge/vk_copy.c gfx-bridge/vk_program.c gfx-bridge/vk_texel.c gfx-bridge/vk_ledger.c
-   gfx-bridge/vi_adapter.c gfx-bridge/nvn_front.c gfx-bridge/nvn_window.c gfx-bridge/nvn_replay.c
+   gfx-bridge/vi_adapter.c gfx-bridge/movie_adapter.c gfx-bridge/nvn_front.c gfx-bridge/nvn_window.c gfx-bridge/nvn_replay.c
    gfx-bridge/nup_zstd.c gfx-bridge/shader_cache.c gfx-bridge/texture_upload.c gfx-bridge/live_texture_upload.c gfx-bridge/osk.c gfx-bridge/data_root.c gfx-bridge/port_settings.c gfx-bridge/telemetry.c gfx-bridge/jpeg_encode.c
    gfx-bridge/live_draw.c gfx-bridge/live_compute.c gfx-bridge/live_present.c gfx-bridge/game_capture.c
    gfx-bridge/fsp.c gfx-bridge/romfs.c gfx-bridge/account.c gfx-bridge/orbis_memory.c

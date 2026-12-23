@@ -301,3 +301,16 @@ third_party/zstd/LICENSE
 third_party/zstd/README.md
 third_party/zstd/zstddeclib.c
 toolchain/main.c
+gfx-bridge/movie_adapter.c
+gfx-bridge/movie_adapter.h
+third_party/libvpx/LICENSE
+third_party/libvpx/PATENTS
+third_party/libvpx/README.md
+third_party/libvpx/libvpx.ps5.a
+third_party/libvpx/include/vpx/vp8.h
+third_party/libvpx/include/vpx/vp8dx.h
+third_party/libvpx/include/vpx/vpx_codec.h
+third_party/libvpx/include/vpx/vpx_decoder.h
+third_party/libvpx/include/vpx/vpx_frame_buffer.h
+third_party/libvpx/include/vpx/vpx_image.h
+third_party/libvpx/include/vpx/vpx_integer.h

@@ -64,6 +64,9 @@ typedef struct {
      * NULL, or false on execution, skips the copy (counted). */
     bool (*copy_texture_to_buffer)(void *opaque, uint64_t device, const NvnReplayTextureCopySide *source,
                                    uint64_t buffer, uint64_t row_stride, uint64_t image_stride);
+    /* 1.5.1: nvnCommandBufferCopyBufferToTexture, the other way round. */
+    bool (*copy_buffer_to_texture)(void *opaque, uint64_t device, const NvnReplayTextureCopySide *destination,
+                                   uint64_t buffer, uint64_t row_stride, uint64_t image_stride);
     bool (*sync)(void *opaque, void *sync, bool wait);
     bool (*finish)(void *opaque);
     uint64_t (*timestamp_ns)(void);

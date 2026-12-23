@@ -532,7 +532,7 @@ static VkResult open_texture(PokopiaVkAdapter *adapter, const NvnFrontTextureCon
     const bool pitch_linear = (config->flags & TEXTURE_LINEAR) != 0;
     const VkImageViewType view_type = volume ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
     const unsigned texel_bytes = linear_format == VK_FORMAT_R8_UNORM ? 1 :
-        linear_format == VK_FORMAT_R16_SFLOAT ? 2 :
+        (linear_format == VK_FORMAT_R16_SFLOAT || linear_format == VK_FORMAT_R8G8_UNORM) ? 2 :
         linear_format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 :
         (linear_format == VK_FORMAT_R16G16B16A16_UNORM || linear_format == VK_FORMAT_R16G16B16A16_SFLOAT ||
          linear_format == VK_FORMAT_R32G32_SFLOAT) ? 8 : 4;
@@ -550,6 +550,7 @@ static VkResult open_texture(PokopiaVkAdapter *adapter, const NvnFrontTextureCon
     /* Guest uploads and alternate subresource views have separate lifetimes.
      * Here we support attachment shapes with no packaged initial contents. */
     if ((!depth && !block_compressed && linear_format != VK_FORMAT_R8_UNORM && linear_format != VK_FORMAT_R16_SFLOAT &&
+         linear_format != VK_FORMAT_R8G8_UNORM &&
          linear_format != VK_FORMAT_R8G8B8A8_UNORM && linear_format != VK_FORMAT_B8G8R8A8_UNORM &&
          linear_format != VK_FORMAT_R16G16_SFLOAT && linear_format != VK_FORMAT_R16G16B16A16_SFLOAT &&
          linear_format != VK_FORMAT_R16G16B16A16_UNORM &&
@@ -1691,8 +1692,8 @@ static uint32_t dump_texel_bytes(VkFormat format, VkImageAspectFlags *aspect)
     *aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     switch ((int)format) {
     case 9: case 13: return 1;
-    case 70: case 76: return 2;
-    case 16: case 37: case 43: case 44: case 50: case 64: case 83: case 100: case 122: case 98: return 4;
+    case 16: case 70: case 76: return 2;
+    case 37: case 43: case 44: case 50: case 64: case 83: case 100: case 122: case 98: return 4;
     case 91: case 97: case 103: return 8;
     case 109: return 16;
     case 124: *aspect = VK_IMAGE_ASPECT_DEPTH_BIT; return 2;

@@ -11,6 +11,7 @@ The project as a whole is licensed under the GNU General Public License, version
 | DejaVu Sans 2.37 glyphs, rasterised into `gfx-bridge/osk_font.h` | `gfx-bridge/osk_font.h` | Bitstream Vera Fonts license; DejaVu changes are public domain (full notice in the header) |
 | Mesa RADV Vulkan driver (PS5 port), linked into the title | built separately (`PS5_Vulkan`) | MIT |
 | Opus audio codec | fetched into `upstream/` (not tracked) | BSD-3-Clause |
+| libvpx 1.17.0 (VP9 video decoder) | `third_party/libvpx/` (headers and a PS5 build made by `ps5/builder/build-vpx.py`) | BSD-3-Clause, with a patent grant (`PATENTS`) |
 | Zstandard 1.5.7 single-file decompressor (`runtime/third_party/zstd_zbic/zstddeclib.c` of the pinned upstream), unpacking compressed `.nup` files on the setup screen | fetched into `upstream/` (not tracked); built by `gfx-bridge/nup_zstd.c` | BSD-3-Clause (zstd's dual licence, BSD option) |
 | pokopia-native's co-op module (Link Play), as vendored with extensions by Recompia (`Dittobyte/Recompia`) | `third_party/pokopia-coop/` | MIT (`third_party/pokopia-coop/LICENSE`); Recompia's changes GPL-3.0 |
 | Recompia's ldn:u and socket service glue, adapted to C | `horizon/ldn.c`, `horizon/bsd_ssl.c`, `gfx-bridge/linkplay.c` | GPL-3.0 |

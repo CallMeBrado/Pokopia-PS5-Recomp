@@ -19,6 +19,9 @@
 !/ps5/builder/build-nup-extract.cmd
 !/third_party/zstd/LICENSE
 !/third_party/lsfg/LICENSE
+!/third_party/libvpx/LICENSE
+!/third_party/libvpx/PATENTS
+!/third_party/libvpx/libvpx.ps5.a
 !.gitignore
 
 # Screenshots used by the README

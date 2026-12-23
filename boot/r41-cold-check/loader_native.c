@@ -99,6 +99,7 @@
 #include "../../gfx-bridge/orbis_memory.h"
 #endif
 #include "../../gfx-bridge/vi_adapter.h"
+#include "../../gfx-bridge/movie_adapter.h"
 #include "../../gfx-bridge/vk_adapter.h"
 #include "../../gfx-bridge/vk_ledger.h"
 #include "../../gfx-bridge/vk_program.h"
@@ -4084,6 +4085,42 @@ static bool execute_nvn_copy_to_buffer(void *opaque, uint64_t device, const NvnR
     return result == VK_SUCCESS;
 }
 
+/* 1.5.1: nvnCommandBufferCopyBufferToTexture. The game's video player fills its
+ * luma and chroma textures this way. */
+static bool execute_nvn_copy_from_buffer(void *opaque, uint64_t device, const NvnReplayTextureCopySide *side,
+                                         uint64_t buffer, uint64_t row_stride, uint64_t image_stride)
+{
+    (void)opaque;
+    static unsigned logged;
+    const PokopiaVkTexture *texture = side->texture.native;
+    const uint32_t texel = pokopia_vk_texture_texel_bytes(texture);
+    VkResult result = VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (texel && !side->volume && side->width > 0 && side->height > 0) {
+        const uint64_t packed_row = (uint64_t)side->width * texel;
+        const uint64_t row = row_stride ? row_stride : packed_row;
+        const uint64_t image = image_stride ? image_stride : row * (uint64_t)side->height;
+        const uint64_t bytes = image * ((uint64_t)side->layers - 1) + row * ((uint64_t)side->height - 1) + packed_row;
+        NvnFrontPoolHit hit;
+        const uint8_t *source = row >= packed_row && bytes <= (UINT64_C(1) << 30) &&
+                                nvn_front_resolve_pool(nvn, device, buffer, (size_t)bytes, &hit) ?
+                                read_guest(NULL, buffer, (size_t)bytes) : NULL;
+        result = source ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED;
+        for (uint32_t i = 0; i < side->layers && result == VK_SUCCESS; ++i)
+            result = pokopia_live_texture_copy_rows(&texture_upload, &side->texture, side->level, side->layer + i,
+                (VkRect2D){{side->x, side->y}, {(uint32_t)side->width, (uint32_t)side->height}},
+                source + i * image, (size_t)row);
+    }
+    if (logged < 8 || (result != VK_SUCCESS && logged < 64)) {
+        ++logged;
+        fprintf(probe_log, "NVN buffer to texture copy %#" PRIx64 " -> %dx%d+%d,%d fmt=%d L%u/%u+%u row=%" PRIu64
+                           " image=%" PRIu64 " result=%d\n",
+                buffer, side->width, side->height, side->x, side->y, texture ? (int)texture->format : -1, side->level,
+                side->layer, side->layers, row_stride, image_stride, (int)result);
+        fflush(probe_log);
+    }
+    return result == VK_SUCCESS;
+}
+
 static bool execute_nvn_clear(void *opaque, void *object, VkRect2D area, const float rgba[4], uint32_t mask)
 {
     PokopiaVkTexture *texture = object;
@@ -6054,9 +6091,43 @@ static void *volume_placeholder(const NvnFrontTextureConfig *like, uint32_t rgba
     return pokopia_vk_volume_placeholder(&graphics, like, rgba8);
 }
 
+#if defined(__PROSPERO__)
+static void *movie_guest(uint64_t address, size_t size, bool write)
+{
+    kernel_lock();
+    void *host = write ? write_guest(NULL, address, size) : (void *)(uintptr_t)read_guest(NULL, address, size);
+    kernel_unlock();
+    return host;
+}
+
+/* The guest thread's registers are put back afterwards, as for the mods' calls (gfx-bridge/mods.c). */
+static uint64_t movie_call(void *thread, uint64_t address, const uint64_t *args, size_t count)
+{
+    Ctx *const context = thread;
+    Ctx *const saved = malloc(sizeof *saved);
+    if (!saved)
+        stop("out of memory for a movie call", address);
+    memcpy(saved, context, sizeof *saved);
+    memcpy(context->x, args, count * sizeof *args);
+    call_indirect(context, address);
+    const uint64_t result = context->x[0];
+    memcpy(context, saved, sizeof *saved);
+    free(saved);
+    return result;
+}
+
+static uint32_t movie_event_handle(uint64_t key) { return hzn_events_copy_read(events, key); }
+static void movie_event_set(uint64_t key, bool signaled) { hzn_events_set_signaled(events, key, signaled); }
+#endif
+
 static bool dispatch_graphics_inner(Ctx *context, uint64_t address);
 static bool dispatch_graphics(Ctx *context, uint64_t address)
 {
+#if defined(__PROSPERO__)
+    /* 1.5.1: the videos' decoder (issue #14); it has its own lock and calls guest code, so none of ours here. */
+    if (movie_adapter_may_own(sdk_base, address) && movie_adapter_dispatch(context, address, context->x))
+        return true;
+#endif
     pokopia_mods_note_thread(context); /* 1.5.0: mods' guest calls from the frame event run on this thread */
     if (mods_frame_due) {
         mods_frame_due = false;
@@ -7939,9 +8010,13 @@ static void guest_svc_inner(Ctx *context, uint32_t number)
     if (number == 0x19) {
         uint32_t handle = (uint32_t)context->x[0];
         context->x[0] = hzn_events_cancel_wait(events, hzn_thread_id(threads, context, handle));
-        fprintf(probe_log, "CancelSynchronization handle=%#" PRIx32 " result=%#" PRIx64 "\n",
-                handle, context->x[0]);
-        fflush(probe_log);
+        static atomic_uint logged; /* the video player cancels waits hundreds of times a second */
+        if (atomic_load_explicit(&logged, memory_order_relaxed) < 32) {
+            atomic_fetch_add_explicit(&logged, 1, memory_order_relaxed);
+            fprintf(probe_log, "CancelSynchronization handle=%#" PRIx32 " result=%#" PRIx64 "\n",
+                    handle, context->x[0]);
+            fflush(probe_log);
+        }
         return;
     }
     if (number == 0x18) {
@@ -8855,6 +8930,16 @@ int pokopia_guest_probe(FILE *log)
         const PokopiaLinkPlayHooks linkplay_hooks = { .log = linkplay_log, .state_changed = linkplay_state_changed };
         pokopia_linkplay_init(&linkplay_hooks);
     }
+#if defined(__PROSPERO__)
+    {
+        const MovieAdapterConfig movie_config = {
+            .sdk_base = sdk_base, .log = probe_log, .guest = movie_guest, .call = movie_call,
+            .event_handle = movie_event_handle, .event_set = movie_event_set,
+        };
+        if (!movie_adapter_init(&movie_config))
+            fputs("The game's videos are unavailable\n", probe_log);
+    }
+#endif
 #endif
     const HznThreadConfig config = {
         .events = events,
@@ -8945,6 +9030,7 @@ int pokopia_guest_probe(FILE *log)
         .draw_generic = execute_nvn_draw_generic, .compute_generic = execute_nvn_compute_generic,
         .compute = execute_nvn_compute, .sync = execute_nvn_sync, .finish = finish_nvn_queue,
         .copy_texture = execute_nvn_copy_texture, .copy_texture_to_buffer = execute_nvn_copy_to_buffer,
+        .copy_buffer_to_texture = execute_nvn_copy_from_buffer,
         .timestamp_ns = pokopia_boot_monotonic_ns,
         .execute_begin = replay_execute_begin, .execute_end = replay_execute_end, .execute_yield = replay_execute_yield,
         .enqueue = replay_enqueue_job, .sync_queued = replay_sync_queued,

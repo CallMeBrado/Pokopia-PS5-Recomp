@@ -36,7 +36,7 @@ TITLE_ID = "PPSA94011"
 
 # The only files a store release may contain (paths inside PPSA94011/).
 ALLOWED = {"eboot.bin", "sce_sys/param.json", "sce_sys/icon0.png", "sce_sys/pic0.dds", "sce_sys/pic1.dds",
-           "sce_module/libc.prx", "opus-license.txt", "LICENSE.txt", "README.txt",
+           "sce_module/libc.prx", "opus-license.txt", "libvpx-license.txt", "LICENSE.txt", "README.txt",
            "framegen/network.fgw", "framegen/LICENSE.md", "splash.qoi",  # MihawkGen frame generation (third_party/mihawkgen)
            "modtopia/3.0.0.toml", "modtopia/2.0.1.toml", "modtopia/LICENSE"}  # Modtopia's mappings for mods (third_party/modtopia)
 # The launch backdrop the PS5 fades in while the title starts (ps5/title/store/make-backdrop.py), as pic0 and pic1.

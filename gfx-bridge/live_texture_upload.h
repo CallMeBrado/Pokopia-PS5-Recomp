@@ -29,6 +29,10 @@ NvnFrontReplyKind pokopia_live_texture_upload_dispatch(PokopiaLiveTextureUpload 
 /* Initialize deferred backing or refresh a CPU-coherent image at queue execution. */
 VkResult pokopia_live_texture_prepare_sample(PokopiaLiveTextureUpload *upload, const NvnFrontTextureInfo *info);
 
+/* Copy rows of `row` bytes (uncompressed texels) into a rectangle of one level and layer, at queue execution. */
+VkResult pokopia_live_texture_copy_rows(PokopiaLiveTextureUpload *upload, const NvnFrontTextureInfo *info,
+                                        uint32_t level, uint32_t layer, VkRect2D area, const uint8_t *rows, size_t row);
+
 /* Retire and release staging before closing NVN textures and their VkDevice. */
 VkResult pokopia_live_texture_upload_close(PokopiaLiveTextureUpload *upload);
 

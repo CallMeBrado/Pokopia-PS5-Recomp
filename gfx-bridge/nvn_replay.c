@@ -109,6 +109,7 @@ typedef struct {
     uint64_t texture, buffer, row_stride, image_stride;
     void *native;
     NvnReplayTextureCopySide side;
+    bool to_texture;
 } TextureBufferCopy;
 
 typedef enum {
@@ -1782,7 +1783,8 @@ static NvnFrontReplyKind set_copy_stride(NvnReplay *replay, const uint64_t x[32]
 
 /* R96: nvnCommandBufferCopyTextureToBuffer(cmd, texture, view, region, buffer
  * address, flags). Saving a Pokemon reads a 1920x1080 frame back for its save
- * thumbnail. nvnCommandBufferCopyBufferToTexture is still skipped (counted). */
+ * thumbnail. nvnCommandBufferCopyBufferToTexture(cmd, buffer address, texture,
+ * view, region, flags) is how the ending's videos reach their textures. */
 static NvnFrontReplyKind record_copy_to_buffer(NvnReplay *replay, const uint64_t x[32], bool to_buffer)
 {
     Recording *recording = *find_recording(replay, x[0]);
@@ -1797,16 +1799,13 @@ static NvnFrontReplyKind record_copy_to_buffer(NvnReplay *replay, const uint64_t
     Operation operation = {.kind = OP_COPY_TO_BUFFER};
     TextureBufferCopy *copy = &operation.data.copy_to_buffer;
     const char *reason = NULL;
-    if (!to_buffer) {
-        reason = "copy buffer to texture: not supported";
-    } else {
-        if (!resolve_copy_side(replay, recording->device, x[1], x[2], x[3], &copy->side, &reason))
-            return NVN_FRONT_INVALID_GUEST;
-        if (!reason && ((uint32_t)x[5] & COPY_MIRROR_MASK))
-            reason = "copy texture to buffer: mirrored copy";
-        if (!reason && !replay->config.copy_texture_to_buffer)
-            reason = "copy texture to buffer: no host callback";
-    }
+    const uint64_t *const args = to_buffer ? x + 1 : x + 2; /* texture, view, region */
+    if (!resolve_copy_side(replay, recording->device, args[0], args[1], args[2], &copy->side, &reason))
+        return NVN_FRONT_INVALID_GUEST;
+    if (!reason && ((uint32_t)x[5] & COPY_MIRROR_MASK))
+        reason = to_buffer ? "copy texture to buffer: mirrored copy" : "copy buffer to texture: mirrored copy";
+    if (!reason && (to_buffer ? !replay->config.copy_texture_to_buffer : !replay->config.copy_buffer_to_texture))
+        reason = to_buffer ? "copy texture to buffer: no host callback" : "copy buffer to texture: no host callback";
     const bool empty = !reason && (!copy->side.width || !copy->side.height || !copy->side.depth);
     if (reason || empty) {
         if (!charge_recording(replay, recording, command_bytes, control_bytes))
@@ -1817,9 +1816,10 @@ static NvnFrontReplyKind record_copy_to_buffer(NvnReplay *replay, const uint64_t
         }
         return NVN_FRONT_HANDLED;
     }
-    copy->texture = x[1];
+    copy->to_texture = !to_buffer;
+    copy->texture = args[0];
     copy->native = copy->side.texture.native;
-    copy->buffer = x[4];
+    copy->buffer = to_buffer ? x[4] : x[1];
     copy->row_stride = recording->copy_row_stride;
     copy->image_stride = recording->copy_image_stride;
     return append_metered(replay, recording, &operation, command_bytes, control_bytes);
@@ -1832,10 +1832,13 @@ static NvnFrontReplyKind run_copy_to_buffer(NvnReplay *replay, uint64_t device, 
     if (!nvn_front_get_texture(replay->config.front, recorded->texture, &side.texture) ||
         side.texture.native != recorded->native)
         return NVN_FRONT_INVALID_GUEST;
-    if (execute && !replay->config.copy_texture_to_buffer(replay->config.opaque, device, &side, recorded->buffer,
-                                                          recorded->row_stride, recorded->image_stride)) {
+    if (execute && !(recorded->to_texture ? replay->config.copy_buffer_to_texture :
+                                            replay->config.copy_texture_to_buffer)(
+                       replay->config.opaque, device, &side, recorded->buffer, recorded->row_stride,
+                       recorded->image_stride)) {
         ++skip_counts[SKIP_COPY];
-        note_skip("copy texture to buffer: host copy failed");
+        note_skip(recorded->to_texture ? "copy buffer to texture: host copy failed" :
+                                         "copy texture to buffer: host copy failed");
     }
     return NVN_FRONT_HANDLED;
 }

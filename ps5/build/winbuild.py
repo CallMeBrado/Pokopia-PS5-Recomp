@@ -228,7 +228,7 @@ class Build:
             defs.append('-DPOKOPIA_PORT_VERSION="%s"' % version_file.read_text(encoding="ascii").strip())
         incs = ["-I", str(REPO / "ps5/compat/include"), "-I", str(c["recomp_include"]), "-I", str(REPO / "loader-probe"),
                 "-I", str(REPO / "horizon"), "-I", str(REPO / "boot"), "-I", str(REPO / "upstream/opus-1.6.1/include"),
-                "-I", str(REPO / "third_party/pokopia-coop"), "-I", str(REPO / "third_party/modtopia/sdk/include"),
+                "-I", str(REPO / "third_party/libvpx/include"), "-I", str(REPO / "third_party/pokopia-coop"), "-I", str(REPO / "third_party/modtopia/sdk/include"),
                 "-isystem", str(c["radv_include"])]
         return arch, defs, incs
 
@@ -358,7 +358,7 @@ class Build:
                 + [str(o) for o in objs]
                 + [str(self.work / "stubs/libSceAgc.so"), str(self.work / "stubs/libSceAgcDriver.so"),
                    str(self.work / "stubs/libSceContentExport.so"), "--start-group"]
-                + [str(l) for l in game_libs] + [str(c["opus_lib"]), "--end-group"]
+                + [str(l) for l in game_libs] + [str(c["opus_lib"]), str(REPO / "third_party/libvpx/libvpx.ps5.a"), "--end-group"]
                 + inputs + ["--as-needed"] + [str(s) for s in stub_sos] + ["--hash-style=gnu"])
         rsp = self.work / "link.rsp"
         rsp.write_text("\n".join('"' + a.replace("\\", "/") + '"' for a in args), encoding="utf-8")
@@ -389,6 +389,7 @@ class Build:
         for name in ("shaders.spvpack", "results.tsv"):
             link_or_copy(c["shader_cache"] / name, out / "shaders" / name)
         shutil.copy2(REPO / "upstream/opus-1.6.1/COPYING", out / "opus-license.txt")
+        shutil.copy2(REPO / "third_party/libvpx/LICENSE", out / "libvpx-license.txt")
         self.run([str(c["native_tool"]), "self", "--inspect", "--file", str(out / "eboot.bin")], "inspect")
         log(f"title: {out}")
         return out
@@ -411,6 +412,7 @@ class Build:
             shutil.copy2(c["icon"], out / "sce_sys/icon0.png")
         shutil.copy2(c["vk_libc_prx"], out / "sce_module/libc.prx")
         shutil.copy2(REPO / "upstream/opus-1.6.1/COPYING", out / "opus-license.txt")
+        shutil.copy2(REPO / "third_party/libvpx/LICENSE", out / "libvpx-license.txt")
         # 1.3.3: MihawkGen's trained weights for frame generation (live_present.c reads /app0/framegen/network.fgw)
         (out / "framegen").mkdir()
         shutil.copy2(REPO / "third_party/mihawkgen/models/network.fgw", out / "framegen/network.fgw")

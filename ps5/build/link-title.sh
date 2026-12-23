@@ -61,7 +61,7 @@ echo "==> linking"
    "${wraps[@]}" -e _start -o "$work/pokopia.elf" \
    "$work/obj/app_crt.o" "$work/obj/app_cpp_runtime.o" "$BUILD"/obj/runtime/*.o \
    "$work/stubs/libSceAgc.so" "$work/stubs/libSceAgcDriver.so" \
-   --start-group "${game_libs[@]}" "$opus_build/libopus.a" --end-group \
+   --start-group "${game_libs[@]}" "$opus_build/libopus.a" "$POKOPIA/third_party/libvpx/libvpx.ps5.a" --end-group \
    "${radv_link_inputs[@]}" \
    --as-needed "$SDK"/target/lib/*.so 2> "$work/link.err" ||
    { grep -E 'error|undefined' "$work/link.err" | sort | uniq -c | sort -rn | head -40; exit 1; }
@@ -80,5 +80,6 @@ cp "$VK/runtime/libc.prx" "$out/sce_module/libc.prx"
 for module in main sdk subsdk0 rtld; do cp "$POKOPIA/loader-probe/generated/$module.bin" "$out/modules/"; done
 cp "$POKOPIA/boot/shader-cache-655360/"* "$out/shaders/"
 cp "$OPUS_SRC/COPYING" "$out/opus-license.txt"
+cp "$POKOPIA/third_party/libvpx/LICENSE" "$out/libvpx-license.txt"
 "$tool" self --inspect --file "$out/eboot.bin" > /dev/null
 echo "==> title: $out (eboot $(stat -c %s "$out/eboot.bin") bytes, total $(du -sh "$out" | cut -f1))"
