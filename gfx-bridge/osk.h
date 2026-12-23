@@ -54,6 +54,7 @@ enum {
     POKOPIA_MENU_LOSSLESS, /* 1.5.0: import the player's Lossless.dll (gfx-bridge/lsfg_glue.cpp) */
     POKOPIA_MENU_MODS,     /* 1.5.0: import Modtopia mods (.pkmod, gfx-bridge/mods.c) */
     POKOPIA_MENU_DATA,     /* 1.5.1: the data folder, /data/pokopia or the title's own (gfx-bridge/data_root.c) */
+    POKOPIA_MENU_SAVES,    /* 1.5.1: go back to a backup of the save (horizon/save_backup.c) */
     POKOPIA_MENU_CLOSE, POKOPIA_MENU_ROWS
 };
 /* 1.5.0: the rows are shown a tab at a time (L1/R1 switch): Graphics, Controls, System, Game. */
@@ -80,6 +81,9 @@ typedef struct {
     bool ask_allow;    /* the pop-up asks to allow mod ask_mod's code: confirm allows it */
     bool ask_relaunch; /* the pop-up asks to restart the game (mods' changes): confirm restarts */
     bool ask_data;     /* with ask_relaunch: confirm also asks for the other data folder at the restart */
+    bool ask_save;     /* with ask_relaunch: confirm also asks for the backup save_pick at the restart */
+    unsigned save_pick; /* 0: the newest */
+    char save_name[24]; /* the one the pop-up asks about */
     unsigned ask_mod;
     bool hub; /* the Mods page's hub list (Get mods): B goes back to the Mods page */
     unsigned hub_row, hub_scroll;

@@ -6,6 +6,7 @@
 #include "../horizon/cmif.h"
 #include "../horizon/account_identity.h"
 #include "../horizon/save_store.h"
+#include "../horizon/save_backup.h"
 #ifdef POKOPIA_SPARSE_HEAP
 #include "../horizon/heap_sparse.h"
 #endif
@@ -109,13 +110,19 @@ static HznFspReply boundary(uint32_t command, uint32_t id, const char *type)
 FILE *hzn_fsp_error_log;
 
 /* R75: every save-filesystem operation, capped, so a run shows whether the
- * game saved and whether the boot-time read found it. */
+ * game saved and whether the boot-time read found it. 1.5.1: commits and failures past the cap too (a cap of their own):
+ * a long session's log still shows whether its last save was finished. */
 static void trace_save(const char *what, const char *path, uint64_t a, uint64_t b, uint32_t result)
 {
-    static unsigned lines;
-    if (!hzn_fsp_error_log || lines >= 400)
+    static unsigned lines, late_lines;
+    if (!hzn_fsp_error_log)
         return;
-    ++lines;
+    if (lines < 400)
+        ++lines;
+    else if ((result || !strcmp(what, "commit")) && late_lines < 2000)
+        ++late_lines;
+    else
+        return;
     fprintf(hzn_fsp_error_log, "fsp save %s %s %#" PRIx64 " %#" PRIx64 " result=%#x\n", what, path ? path : "-", a, b,
             result);
     fflush(hzn_fsp_error_log);
@@ -392,6 +399,21 @@ static HznFspReply get_save_free_space(const HznFsp *fsp, uint8_t *tls, size_t s
                       ? 0 : INVALID_COMBINATION);
 }
 
+/* A file's stream, opened again when the store has moved the file since (a commit, or another handle's change). */
+static uint32_t refresh_save_file(const HznFsp *fsp, HznSaveFile *file)
+{
+    if (file->stream && file->generation == hzn_save_generation())
+        return 0;
+    if (file->stream)
+        fclose(file->stream);
+    file->stream = NULL;
+    const uint32_t result = file->mode & SAVE_OPEN_WRITE ?
+        hzn_save_open_write(fsp->save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, file->guest_path, &file->stream) :
+        hzn_save_open_read(fsp->save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, file->guest_path, &file->stream);
+    file->generation = hzn_save_generation();
+    return result;
+}
+
 static HznFspReply open_save_file(HznFsp *fsp, uint8_t *tls, size_t size,
                                   const HznCmifRequest *request, size_t in_size)
 {
@@ -415,6 +437,7 @@ static HznFspReply open_save_file(HznFsp *fsp, uint8_t *tls, size_t size,
     if (result)
         return reply_cmif(tls, size, true, result, NULL);
     file->mode = mode;
+    file->generation = hzn_save_generation();
     snprintf(file->guest_path, sizeof file->guest_path, "%s", path);
     HznFspReply reply = add_object(fsp, tls, size, &file->id);
     if (!file->id)
@@ -525,7 +548,7 @@ static HznFspReply commit_save(const HznFsp *fsp, uint8_t *tls, size_t size,
         return svc_result(INVALID_COMBINATION);
     for (size_t i = 0; i < sizeof fsp->files / sizeof fsp->files[0]; ++i) {
         const HznSaveFile *file = &fsp->files[i];
-        if (file->id && (file->mode & SAVE_OPEN_WRITE)) {
+        if (file->id && file->stream && (file->mode & SAVE_OPEN_WRITE)) {
             const uint32_t result = hzn_save_flush(file->stream);
             if (result)
                 return reply_cmif(tls, size, true, result, NULL);
@@ -533,6 +556,10 @@ static HznFspReply commit_save(const HznFsp *fsp, uint8_t *tls, size_t size,
     }
     const uint32_t result = hzn_save_commit(fsp->save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1);
     trace_save("commit", NULL, 0, 0, result);
+#ifndef _WIN32
+    if (!result)
+        hzn_save_backup_commit();
+#endif
     return reply_cmif(tls, size, true, result, NULL);
 }
 
@@ -646,7 +673,7 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
         if (size < HZN_CMIF_DOMAIN_REPLY_BYTES || request.has_pid || request.has_copy_handle ||
             request.has_buffer_descriptors)
             return svc_result(INVALID_COMBINATION);
-        if (file && (file->mode & SAVE_OPEN_WRITE)) {
+        if (file && file->stream && (file->mode & SAVE_OPEN_WRITE)) {
             const uint32_t result = hzn_save_flush(file->stream);
             if (result)
                 return reply_cmif(tls, size, true, result, NULL);
@@ -722,6 +749,11 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
         return boundary(command, id, save_type);
     }
     if (file) {
+        if (command == 0 || command == 1 || command == 3 || command == 4) {
+            const uint32_t result = refresh_save_file(fsp, file);
+            if (result)
+                return reply_cmif(tls, size, true, result, NULL);
+        }
         if (command == 0) {
             if (!(file->mode & SAVE_OPEN_READ))
                 return reply_cmif(tls, size, true, FS_READ_NOT_PERMITTED, NULL);
@@ -733,7 +765,7 @@ HznFspReply hzn_fsp_send_sync(HznFsp *fsp, void *buffer, size_t size)
             /* 1.2.6: Flush (no handler before; it would have stopped the game). */
             if (request.has_pid || request.has_copy_handle || request.has_buffer_descriptors)
                 return svc_result(INVALID_COMBINATION);
-            const uint32_t result = (file->mode & SAVE_OPEN_WRITE) ? hzn_save_flush(file->stream) : 0;
+            const uint32_t result = file->stream && (file->mode & SAVE_OPEN_WRITE) ? hzn_save_flush(file->stream) : 0;
             return reply_cmif(tls, size, true, result, NULL);
         }
         if (command == 3) { /* 1.3.2: SetSize */

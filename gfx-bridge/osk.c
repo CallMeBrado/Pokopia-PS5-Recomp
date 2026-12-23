@@ -6,6 +6,7 @@
 #include "lsfg_glue.h"
 #include "mods.h"
 #include "data_root.h"
+#include "../horizon/save_backup.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -519,8 +520,8 @@ static const unsigned char menu_tab_rows[POKOPIA_MENU_TABS][8] = {
     {POKOPIA_MENU_CAP, POKOPIA_MENU_RESOLUTION, POKOPIA_MENU_UPSCALER, POKOPIA_MENU_SHARPNESS, POKOPIA_MENU_FRAMEGEN,
      POKOPIA_MENU_LOSSLESS, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_RUMBLE, POKOPIA_MENU_SPEAKER, POKOPIA_MENU_CLOSE},
-    {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DATA, POKOPIA_MENU_LOGS,
-     POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DATA, POKOPIA_MENU_SAVES,
+     POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_MODS, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
 };
 
@@ -650,6 +651,13 @@ static void menu_change(PokopiaMenu *menu, int step)
                      confirm_name(v->prompts, v->confirm));
         }
         break;
+    case POKOPIA_MENU_SAVES: { /* Left/Right: an older or newer one (A asks: saves_ask) */
+        char names[HZN_BACKUPS_LISTED][HZN_BACKUP_NAME];
+        const unsigned count = hzn_save_backup_list(names);
+        if (count)
+            menu->save_pick = (menu->save_pick + (step > 0 ? 1u : count - 1u)) % count;
+        break;
+    }
     case POKOPIA_MENU_DATA: { /* 1.5.1, issue #17: ask to restart with the other data folder */
         const char *const name = confirm_name(v->prompts, v->confirm);
         menu->notice = menu->ask_relaunch = menu->ask_data = true;
@@ -832,6 +840,27 @@ static void ask(PokopiaMenu *menu, const char *title, const char *text)
     menu->notice = true;
     snprintf(menu->notice_title, sizeof menu->notice_title, "%s", title);
     snprintf(menu->notice_text, sizeof menu->notice_text, "%s", text);
+}
+
+/* A on Save backups: ask to restart with the backup shown. */
+static void saves_ask(PokopiaMenu *menu)
+{
+    char names[HZN_BACKUPS_LISTED][HZN_BACKUP_NAME], when[32], text[sizeof menu->notice_text];
+    const unsigned count = hzn_save_backup_list(names);
+    if (!count) {
+        ask(menu, "Save backups", "There are no backups yet. One is made each time the game starts and every half hour "
+                                  "while you play.");
+        return;
+    }
+    if (menu->save_pick >= count)
+        menu->save_pick = 0;
+    snprintf(menu->save_name, sizeof menu->save_name, "%s", names[menu->save_pick]);
+    hzn_save_backup_label(menu->save_name, when, sizeof when);
+    snprintf(text, sizeof text,
+             "The game restarts with your save from %s. Your save as it is now is kept as a backup; progress "
+             "since you last saved is lost. %s restarts, any other button cancels.", when, confirm_name(menu->values.prompts, menu->values.confirm));
+    ask(menu, "Go back to this save?", text);
+    menu->ask_relaunch = menu->ask_save = true;
 }
 
 static PokopiaMenuState hub_page_input(PokopiaMenu *menu, uint64_t buttons, uint64_t pressed, int ly, uint64_t now_ms,
@@ -1029,6 +1058,14 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
                     return POKOPIA_MENU_OPEN;
                 }
             }
+            if (menu->ask_save) {
+                menu->ask_save = false;
+                if (!hzn_save_backup_request(menu->save_name)) {
+                    ask(menu, "Save backups", "The backup could not be asked for: the save folder can't be written.");
+                    menu->next_repeat_ms = now_ms + 380;
+                    return POKOPIA_MENU_OPEN;
+                }
+            }
             return POKOPIA_MENU_RESTART;
         }
         if (menu->ask_allow && (pressed & POKOPIA_OSK_A)) {
@@ -1040,7 +1077,7 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
             return POKOPIA_MENU_OPEN;
         }
         if (pressed || (pushed && !was_pushed)) {
-            menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = menu->ask_data = false;
+            menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = menu->ask_data = menu->ask_save = false;
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
@@ -1118,7 +1155,10 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
     if (pressed & POKOPIA_OSK_A) {
         if (menu->row == POKOPIA_MENU_CLOSE)
             return POKOPIA_MENU_CLOSED;
-        menu_change(menu, 1);
+        if (menu->row == POKOPIA_MENU_SAVES)
+            saves_ask(menu);
+        else
+            menu_change(menu, 1);
         *changed = true;
     }
     return POKOPIA_MENU_OPEN;
@@ -1619,7 +1659,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "Frame rate cap", "Frame generation",
         "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates",
-        "Lossless Scaling file", "Mods", "Data folder", "Close",
+        "Lossless Scaling file", "Mods", "Data folder", "Save backups", "Close",
     };
     const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);
@@ -1671,6 +1711,15 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         draw_text(&c, x + (int)(36 * s), y + row_h / 2 + (int)(22 * s), labels[row], 0.7f * s, inactive ? muted : ink);
         char buffer[32];
         const char *value = menu_value(&menu->values, row, buffer, sizeof buffer);
+        if (row == POKOPIA_MENU_SAVES) {
+            char names[HZN_BACKUPS_LISTED][HZN_BACKUP_NAME];
+            const unsigned count = hzn_save_backup_list(names);
+            value = "None yet";
+            if (count) {
+                hzn_save_backup_label(names[menu->save_pick < count ? menu->save_pick : 0], buffer, sizeof buffer);
+                value = buffer;
+            }
+        }
         const int vw = (int)(420 * s), vx = x + w - vw - (int)(24 * s), vy = y + (int)(14 * s), vh = row_h - (int)(28 * s);
         round_rect(&c, vx, vy, vw, vh, (int)(12 * s), value_bg);
         const Color value_ink = inactive ? muted : ink;

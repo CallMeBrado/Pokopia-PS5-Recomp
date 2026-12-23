@@ -19,6 +19,7 @@ typedef uint32_t (*HznFspClone)(void *opaque, HznFsp *same_domain);
 typedef struct {
     uint32_t id, mode;
     FILE *stream;
+    uint32_t generation; /* hzn_save_generation when the stream was opened */
     char guest_path[0x301]; /* 1.3.2: for SetSize, which resizes through the path */
 } HznSaveFile;
 

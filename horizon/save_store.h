@@ -12,6 +12,19 @@
 #define HZN_SAVE_ACCOUNT_DATA_LIMIT INT64_C(0x4000000)
 #define HZN_SAVE_ACCOUNT_JOURNAL_LIMIT INT64_C(0x4000000)
 
+/* 1.5.1, issue #19: as on a Switch, a change to the save counts only once it is committed. Until then changed files
+ * are copies in <root>/pending; the commit records what to switch, then moves the copies into place. A run cut off
+ * before the record leaves the last save as it was; after it, the next run finishes the switch. (Not on Windows.) */
+
+/* Changes when a file's place may have changed (staged, committed): streams opened before are to be opened again. */
+uint32_t hzn_save_generation(void);
+/* Changes when a commit starts to move files into the save (odd until it is done). Read by the backup thread. */
+unsigned hzn_save_commits(void);
+/* Puts the files of the folder from (G00, S00, ...) in place of the whole save, as one commit. */
+uint32_t hzn_save_replace(const char *root, uint64_t uid_hi, uint64_t uid_lo, const char *from);
+/* Where a commit that was cut off is reported; may be NULL. */
+extern FILE *hzn_save_log;
+
 /* The title owns root, and its immediate parent is already provisioned. */
 uint32_t hzn_save_ensure_account(const char *root, uint64_t uid_hi, uint64_t uid_lo);
 uint32_t hzn_save_open_account(const char *root, uint64_t uid_hi, uint64_t uid_lo,

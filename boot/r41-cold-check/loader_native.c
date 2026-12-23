@@ -73,6 +73,7 @@
 #include "../../horizon/hid.h"
 #include "../../horizon/offline_app.h"
 #include "../../horizon/save_store.h"
+#include "../../horizon/save_backup.h"
 #ifndef _WIN32
 #include "../../horizon/save_profile.h"
 #endif
@@ -5177,6 +5178,13 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         /* Notices from the reports' server (an update is out, or a message): a band at the top for 8 s. */
         static unsigned notice_seen;
         static uint64_t notice_until_ms;
+#ifndef _WIN32
+        if (hzn_save_backup_damaged()) {
+            snprintf(pokopia_notice_text, sizeof pokopia_notice_text,
+                     "Your save looks damaged. Port settings > System > Save backups can go back.");
+            __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+        }
+#endif
         const unsigned seq = __atomic_load_n(&pokopia_notice_seq, __ATOMIC_ACQUIRE);
         const uint64_t now_ms = stat_now_ns() / 1000000u;
         if (seq != notice_seen && live_output.present) {
@@ -8850,6 +8858,8 @@ int pokopia_guest_probe(FILE *log)
             pokopia_dlc_count() == 1 ? "" : "s");
     snprintf(account_save_root, sizeof account_save_root, "%s", pokopia_save_root());
     fprintf(probe_log, "Save: %s\n", pokopia_save_profile_note());
+    /* 1.5.1, issue #19: finish a save that was cut off, go back to a backup if asked, and make today's. */
+    hzn_save_backup_start(account_save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, probe_log);
     /* The save folder open to the console's FTP server: back up, move a save between the PS5 and a PC. */
     fprintf(probe_log, "Save folder permissions opened: %d entries\n", hzn_save_open_permissions(POKOPIA_SAVE_TOP));
 #endif

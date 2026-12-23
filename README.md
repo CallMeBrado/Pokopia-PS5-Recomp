@@ -134,6 +134,11 @@ debug overlays, turn online Link Play and anonymous reports on or off, and insta
 resolution applies the next time the game starts. **Updates** shows whether a newer version is out and, if so, its patch notes. The
 port saves these options at `/data/pokopia/port-settings.ini`.
 
+**Save backups** (System tab) goes back to an earlier save. The port copies your save when the game starts and every half
+hour while you play, and keeps the three newest copies plus one a day for four earlier days. Pick one with Left and
+Right, then confirm: the game restarts with it, and your save as it was becomes a backup too. The copies are in the
+`backups` folder of your profile's save.
+
 **Data folder** (System tab) sets where the port keeps your saves, settings, mods, DLC and screenshots: `/data/pokopia` on
 the console, or `pokopia-data` in the game's own folder, so they are on the same drive as the game. Changing it restarts
 the game and copies them over. The copy in the old place stays as a backup, and anything already in the new place moves
