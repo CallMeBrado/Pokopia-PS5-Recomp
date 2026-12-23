@@ -98,7 +98,7 @@ static bool commit_heap(HznHeap *heap, size_t size)
     /* A non-fixed hint cannot overwrite another host mapping. Keep and free
      * only the address actually returned by the kernel. */
     void *mapped = requested;
-    result = sceKernelMapDirectMemory(&mapped, size, ORBIS_KERNEL_PROT_CPU_RW, 0,
+    result = sceKernelMapDirectMemory(&mapped, size, HZN_HEAP_PROTECTION, 0,
         offset, HZN_HEAP_GRANULE);
     if (result != 0) {
         if (hzn_heap_release(heap))

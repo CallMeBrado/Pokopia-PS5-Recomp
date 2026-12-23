@@ -58,7 +58,7 @@ DEFAULT_CONFIG = {
     "out": "out",
 }
 
-PACKED_UNITS = {"c_042", "c_050", "c_051", "c_052", "c_145"}   # compile-game.sh: main units with packed floats
+GAME_MODULES = {"main": "7100000000", "sdk": "7500000000", "subsdk0": "7600000000"}   # the addresses they were lifted at
 
 
 class Fail(Exception):
@@ -276,41 +276,54 @@ class Build:
 
     # --- game modules ------------------------------------------------------------
     def build_game(self):
+        # 128-bit vectors: the game has no wider ones, and 256-bit code costs a vzeroupper before every call. Capture tracking:
+        # the compiler gives up on a pointer with over 100 uses, and the Ctx has more in many of the game's functions.
         flags = ["-std=c++20", "-march=znver2", "-mcx16", "-O2", "-fPIC", "-fno-exceptions", "-fno-rtti",
-                 "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-I", str(self.cfg["recomp_include"])]
-        # Every unit builds against the prepared copy of the recomp headers (the FRSQRTE table, 12-07); the
-        # packed-float helpers stay limited to PACKED_UNITS. The copy's folder name hashes its contents and the
-        # flags, so a change rebuilds everything into a new object folder.
-        result = self.run([sys.executable, str(HERE / "prepare-packed-floats.py"),
-                           str(self.cfg["recomp_include"] / "nxrecomp"),
-                           str(self.work / "packed-float32")] + flags, "packed floats")
-        packed = Path(result.stdout.strip().splitlines()[-1])
+                 "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-mprefer-vector-width=128",
+                 "-mllvm", "-capture-tracking-max-uses-to-explore=1000000", "-Wno-ignored-attributes"]
+        prepared = {}
+
+        def headers(include):
+            """The prepared copy of a recompiler's headers (packed vector helpers and more). The copy's folder name hashes its
+            contents and the flags, so a change rebuilds everything into a new object folder."""
+            if include not in prepared:
+                result = self.run([sys.executable, "-B", str(HERE / "prepare-packed-floats.py"), str(include / "nxrecomp"),
+                                   str(self.work / "packed-float32")] + flags, "recomp headers")
+                prepared[include] = Path(result.stdout.strip().splitlines()[-1])
+            return prepared[include]
+
         for name, lift in self.cfg["lift"].items():
             if not lift.is_dir():
                 raise Fail(f"missing lifted module {name}: {lift}")
-            # Game 3.0.0's main (Recompia's lifter): its own recomp headers, and none of the 2.0.1 lift patches
-            # or packed-float units (they name 2.0.1's generated units).
+            # Game 3.0.0's main (Recompia's lifter): its own recomp headers, and none of the 2.0.1 lift patches.
             v3_main = name == "main" and "main_include" in self.cfg
+            packed = headers(self.cfg["main_include"] if v3_main else self.cfg["recomp_include"])
+            obj = packed / f"obj-{name}"
             if name == "main" and self.cfg.get("lift_patches", True):
-                self.run([sys.executable, str(HERE / "patch-lift.py"), str(lift),
-                          str(packed / "obj-main/c_112.o")], "patch-lift")
+                self.run([sys.executable, str(HERE / "patch-lift.py"), str(lift), str(obj / "c_112.o")], "patch-lift")
             elif v3_main:   # the frame cap and native inflate, at their 3.0.0 places
                 self.run([sys.executable, str(HERE / "patch-lift.py"), "--game", "300", str(lift),
-                          str(self.work / "obj-main300" / "{inflate}.o")], "patch-lift")
-            obj = packed / f"obj-{name}" if not v3_main else self.work / "obj-main300"
+                          str(obj / "{inflate}.o")], "patch-lift")
+            sources = sorted(lift.glob("c_*.cpp"))
             units = []
             for source in sorted(lift.glob("*.cpp")):
-                extra = ["-I", str(packed / "include")]
-                obj_dir = obj
-                if v3_main:
-                    extra = ["-I", str(self.cfg["main_include"])]
-                elif name == "main" and source.stem in PACKED_UNITS:
-                    extra = ["-DPOKOPIA_PACKED_FLOAT32"] + extra
-                    obj_dir = packed / "obj"
-                units.append((source, obj_dir / (source.stem + ".o"), extra + flags))
+                if source in sources:   # the small file that is compiled in place of the unit
+                    source = packed / f"units-{name}" / source.name
+                units.append((source, obj / (source.stem + ".o"), ["-I", str(packed / "include")] + flags))
+            self.wrap_units(name, sources, packed / f"units-{name}")
             self.compile_all(units, f"game {name}")
             self.archive([u[1] for u in units], self.work / f"libpokopia-{name}-ps5.a")
         self.build_glue()
+
+    def wrap_units(self, name, sources, folder):
+        """The small files that are compiled in place of the game's units, see game_units.py."""
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(HERE / "game_units.py"), name,
+                                 str(self.cfg["modules_dir"] / f"{name}.bin"), GAME_MODULES[name], str(folder)],
+                                input="\n".join(map(str, sources)), capture_output=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            raise Fail(f"preparing the units of {name}: {(result.stdout + result.stderr)[-2000:]}")
+        for line in result.stdout.splitlines():
+            log(line)
 
     def version_define(self):
         """The game version the module reports (game_exports.cpp POKOPIA_GAME_VERSION)."""

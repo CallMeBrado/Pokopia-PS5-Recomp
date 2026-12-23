@@ -3134,7 +3134,8 @@ static NvnFrontReplyKind run_draw_generic(NvnReplay *replay, uint64_t device, co
     PokopiaLiveDrawShader *shaders[] = {&draw.vertex_shader, &draw.fragment_shader};
     bool ready = true;
     for (unsigned stage = 0; stage < stage_count && ready; ++stage) {
-        ready = pokopia_vk_program_acquire_module(programs[stage], stage, &modules[stage]);
+        ready = pokopia_vk_program_acquire_module(programs[stage], stage, stage ? modules[0].varyings : UINT64_MAX,
+                                                  &modules[stage]);
         if (ready) {
             shaders[stage]->module = modules[stage].module;
             shaders[stage]->entry = modules[stage].entry;
@@ -3326,7 +3327,8 @@ static NvnFrontReplyKind run_draw(NvnReplay *replay, uint64_t device, const Draw
     PokopiaVkProgramModule modules[2] = {0};
     NvnFrontReplyKind result = NVN_FRONT_BOUNDARY;
     for (unsigned stage = 0; stage < stage_count; ++stage) {
-        if (!pokopia_vk_program_acquire_module(programs[stage], stage, &modules[stage]))
+        if (!pokopia_vk_program_acquire_module(programs[stage], stage, stage ? modules[0].varyings : UINT64_MAX,
+                                               &modules[stage]))
             goto done;
         shaders[stage]->module = modules[stage].module;
         shaders[stage]->entry = modules[stage].entry;
@@ -3597,7 +3599,7 @@ static NvnFrontReplyKind run_compute_generic(NvnReplay *replay, uint64_t device,
         texel->refresh_epoch = texel_epoch;
     }
     PokopiaVkProgramModule module = {0};
-    if (!pokopia_vk_program_acquire_module(program->native, NVN_SHADER_COMPUTE, &module))
+    if (!pokopia_vk_program_acquire_module(program->native, NVN_SHADER_COMPUTE, UINT64_MAX, &module))
         COMPUTE_SKIP("general compute: shader module unavailable");
     c.shader = (PokopiaLiveDrawShader){module.module, module.entry, stage->hash};
     const bool ok = config->compute_generic(config->opaque, &c);
@@ -3683,7 +3685,7 @@ static NvnFrontReplyKind run_compute(NvnReplay *replay, uint64_t device, const C
         return NVN_FRONT_HANDLED;
 
     PokopiaVkProgramModule module = {0};
-    if (!pokopia_vk_program_acquire_module(program.native, NVN_SHADER_COMPUTE, &module))
+    if (!pokopia_vk_program_acquire_module(program.native, NVN_SHADER_COMPUTE, UINT64_MAX, &module))
         return NVN_FRONT_BOUNDARY;
     dispatch.module = module.module;
     dispatch.entry = module.entry;

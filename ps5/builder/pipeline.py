@@ -475,7 +475,9 @@ class Builder:
     def make_source(self):
         if self.is_done("source"):
             # Completed work folders can retain older build scripts and runtime inputs.
-            game_build = ("ps5/build/patch-lift.py", "ps5/build/native-inflate.h", "ps5/build/winbuild.py")
+            game_build = ("ps5/build/patch-lift.py", "ps5/build/native-inflate.h", "ps5/build/winbuild.py",
+                          "ps5/build/prepare-packed-floats.py", "ps5/build/neon_packed.h", "ps5/build/game_unit.h",
+                          "ps5/build/game_units.py")
             runtime_inputs = {
                 "boot/r41-cold-check/loader_native.c": ("loader_native",),
                 "gfx-bridge/debug_overlay_pixels.h": ("loader_native", "live_present"),

@@ -27,7 +27,8 @@ jobs:
         run: |
           python -m py_compile ps5/builder/pipeline.py ps5/builder/make-release.py `
             ps5/builder/make-toolchain-pack.py ps5/builder/mkpfs_exfat/exfat_writer.py `
-            ps5/build/winbuild.py ps5/build/pack-shaders.py ps5/build/patch-lift.py `
+            ps5/build/winbuild.py ps5/build/game_units.py ps5/build/prepare-packed-floats.py `
+            ps5/build/pack-shaders.py ps5/build/patch-lift.py `
             ps5/build/make-store-release.py
           python ps5/builder/pipeline.py --help
 

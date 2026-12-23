@@ -10,6 +10,16 @@
 extern "C" {
 #endif
 
+/* Rights of the game's memory. The GPU reads much of it in place. The driver
+ * grants that once, when it imports the heap, so memory whose rights change
+ * later must be given GPU access again: a draw reading a CPU-only block ends
+ * the game without an error. */
+#if defined(__PROSPERO__)
+#define HZN_HEAP_PROTECTION 0x33 /* CPU and GPU, read and write */
+#else
+#define HZN_HEAP_PROTECTION 0x03
+#endif
+
 enum {
     HZN_HEAP_GRANULE = 0x200000,
     HZN_HEAP_OK = 0,

@@ -552,8 +552,10 @@ static bool withdraw(HznKeySync *sync, KeyWait *wait, Shard *keys, Shard *mutexe
 static uint32_t finish(HznKeySync *sync, KeyWait *wait, uint32_t result, Shard *keys, Shard *mutexes,
                        Shard *addresses)
 {
-    if (wait_state(wait) != WAIT_DONE && withdraw(sync, wait, keys, mutexes, addresses))
-        result = wait->result;
+    /* A signal may complete between block's last state check and this call. A completed mutex hand-over already
+     * made this thread the owner: reporting a timeout then would have the SDK lock the mutex a second time. */
+    if (wait_state(wait) == WAIT_DONE || withdraw(sync, wait, keys, mutexes, addresses))
+        return wait->result;
     return result;
 }
 

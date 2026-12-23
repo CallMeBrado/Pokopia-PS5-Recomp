@@ -23,7 +23,8 @@ REPO = HERE.parents[1]
 SCRIPTS = [
     "ps5/build/winbuild.py", "ps5/build/compile-runtime.sh", "ps5/build/patch-lift.py",
     "ps5/build/compile-game.sh", "ps5/build/native-inflate.h", "ps5/compat/content_export_stub.c",
-    "ps5/build/prepare-packed-floats.py", "ps5/build/pack-shaders.py", "ps5/title/param.json",
+    "ps5/build/prepare-packed-floats.py", "ps5/build/neon_packed.h", "ps5/build/game_unit.h", "ps5/build/game_units.py",
+    "ps5/build/pack-shaders.py", "ps5/title/param.json",
     "third_party/mihawkgen/models/network.fgw", "third_party/mihawkgen/LICENSE.md", "third_party/lsfg/LICENSE",
     "third_party/lsfg/README.md", "third_party/libvpx/LICENSE", "third_party/libvpx/PATENTS", "third_party/libvpx/README.md",
     "third_party/libvpx/libvpx.ps5.a", "third_party/modtopia/LICENSE", "third_party/modtopia/README.md",

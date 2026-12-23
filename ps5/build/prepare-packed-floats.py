@@ -1,53 +1,94 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Prepare a private copy of Pokopia Recomp's headers for the PS5 main-module build."""
+"""Prepare a private copy of the recompiler's headers for the PS5 game-module build: Pokopia Recomp's (game 2.0.1, sdk and
+subsdk0) or Recompia's (game 3.0.0's main), which differ in ctx.h and in locals.h."""
 
 import hashlib
 from pathlib import Path
+import re
 import sys
 
 
-# nxrecomp/ctx.h and cxx.h use relative includes. Copy their siblings together so
-# only the selected translation units see the replacement, without editing the SDK.
-PACKED = r"""#if defined(POKOPIA_PACKED_FLOAT32) && defined(__x86_64__) && defined(__clang__)
-typedef float NxFloat4 __attribute__((vector_size(16)));
-static __attribute__((noinline)) void v_repair_nan4(V128 *out, const V128 *a, const V128 *b, unsigned mask) {
-    for (int i = 0; i < 4; ++i)
-        if (mask & (1u << i))
-            out->f[i] = fp_nan_result32(2, a->f[i], b->f[i], 0);
-}
+# nxrecomp/ctx.h and cxx.h use relative includes, so their siblings are copied together. The recompiled game code is built
+# against this copy; the runtime keeps the original headers.
 
-__attribute__((always_inline)) static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
-    if (!dbl && n == 4 && (unsigned)op <= F_MUL) {
-        const V128 a = *pn, b = *pm;
-        V128 r;
-        NxFloat4 left, right, value;
-        __builtin_memcpy(&left, &a, sizeof left);
-        __builtin_memcpy(&right, &b, sizeof right);
-        if (op == F_ADD) value = left + right;
-        else if (op == F_SUB) value = left - right;
-        else value = left * right;
-        __builtin_memcpy(&r, &value, sizeof r);
-        /* Check the arithmetic result as the scalar helper does. A floating
-         * comparison also preserves its MXCSR denormal-operand flag. */
-        const NxFloat4 nan_lanes = __builtin_ia32_cmpps(value, value, 3);
-        const unsigned mask = (unsigned)__builtin_ia32_movmskps(nan_lanes);
-        if (__builtin_expect(mask != 0, 0)) {
-            /* Copies: passing the addresses of a, b and r (pointers into the Ctx) to the out-of-line repair made
-             * every vector value live in memory, a store and reload per operation (12-07: a quarter of the job
-             * threads' time in one culling loop). */
-            V128 ra = a, rb = b, rr = r;
-            v_repair_nan4(&rr, &ra, &rb, mask);
-            r = rr;
-        }
-        *d = r;
-        return;
-    }
-    v_f3v_scalar(d, pn, pm, op, dbl, n);
-}
+# neon.h's helpers that neon_packed.h replaces. They stay as v_..._scalar: the reference, and the unusual cases.
+REPLACED = [b"v_f3v", b"v_f3e", b"v_f1v", b"v_i3v", b"v_i1v", b"v_shift", b"v_shll", b"v_xtn", b"v_addv", b"v_bitsel", b"v_dup",
+            b"v_ext", b"v_perm", b"v_tbl"]
+
+# Whole 128-bit registers instead of halves or a memcpy: see load() in neon_packed.h.
+CTX_EDITS = [
+    (b"    double df[2];    double f64[2];\n} V128;",
+     b"    double df[2];    double f64[2];\n"
+     b"    V128 &operator=(const V128 &o) { *(__m128i *)this = *(const __m128i *)&o; return *this; }\n} V128;"),
+    # The PS5 SDK's sys/cdefs.h defines __restrict as nothing in C++. The game's functions take `Ctx *__restrict c`; without it
+    # every write to game memory may change any guest register, and the compiler reloads them all.
+    (b"#include <math.h>\n", b"#include <math.h>\n#include <immintrin.h>\n#undef __restrict\n"),
+    # The runtime's functions keep no pointer to the Ctx they are given (see game_units.py).
+    (b"void call_indirect(Ctx *c, uint64_t addr);\n",
+     b"#pragma clang attribute push(__attribute__((noescape)), apply_to = variable(is_parameter))\n"
+     b"void call_indirect(Ctx *c, uint64_t addr);\n"),
+    (b"void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits);\n",
+     b"void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits);\n"
+     b"#pragma clang attribute pop\n"),
+    # c->C of an ADC, by way of game_unit.h
+    (b"} Ctx;\n", b"    static uint64_t flag_value(bool flag) { return flag; }\n} Ctx;\n"),
+    (b"static inline V128 rdv(uint64_t a, int n) { V128 v; v.d[0] = 0; v.d[1] = 0; memcpy(&v, (void *)(uintptr_t)a, (size_t)n); return v; }",
+     b"static inline V128 rdv(uint64_t a, int n) {\n"
+     b"    const void *p = (const void *)(uintptr_t)a; V128 v; __m128i x = _mm_setzero_si128();\n"
+     b"    if (n == 16) x = _mm_loadu_si128((const __m128i *)p);\n"
+     b"    else if (n == 8) x = _mm_loadl_epi64((const __m128i *)p);\n"
+     b"    else if (n == 4) x = _mm_loadu_si32(p);\n"
+     b"    else memcpy(&x, p, (size_t)n);\n"
+     b"    *(__m128i *)&v = x; return v;\n}"),
+    (b"static inline void wrv(uint64_t a, const V128 *v, int n) { memcpy((void *)(uintptr_t)a, v, (size_t)n); }",
+     b"static inline void wrv(uint64_t a, const V128 *v, int n) {\n"
+     b"    if (n == 16) _mm_storeu_si128((__m128i *)(uintptr_t)a, *(const __m128i *)v);\n"
+     b"    else memcpy((void *)(uintptr_t)a, v, (size_t)n);\n}"),
+    (b"static inline void vzero(V128 *v) { v->d[0] = 0; v->d[1] = 0; }",
+     b"static inline void vzero(V128 *v) { *(__m128i *)v = _mm_setzero_si128(); }"),
+]
+
+# Recompia only: its functions keep the flags in a local "NxF F" and copy them to and from the Ctx around every call and at
+# every return, where nothing reads them (game_units.py checks that). These types let the copies vanish; a function's start
+# still takes them from the Ctx, which costs nothing unless they are used. See game_unit.h.
+FLAG_TYPES = b"""
+#define NXU_FLAG __attribute__((always_inline)) inline
+struct NxFlagWord;
+struct NxCtxFlag {             /* N, Z, C or V in the Ctx */
+    uint32_t value;
+    NXU_FLAG NxCtxFlag &operator=(uint32_t v) { value = v; return *this; }
+    NXU_FLAG NxCtxFlag &operator=(const NxFlagWord &flag);
+    NXU_FLAG operator uint32_t() const { return value; }
+};
+struct NxFlagWord {            /* the same in a function's own flags */
+    uint32_t value;
+    NXU_FLAG NxFlagWord(const NxCtxFlag &flag) : value(flag.value) {}
+    NXU_FLAG NxFlagWord &operator=(uint32_t v) { value = v; return *this; }
+    NXU_FLAG operator uint32_t() const { return value; }
+#ifdef NXU_FLAGS_IN_CTX
+    NXU_FLAG NxFlagWord &operator=(const NxCtxFlag &flag) { value = flag.value; return *this; }
 #else
-#define v_f3v v_f3v_scalar
-#endif"""
+    NXU_FLAG NxFlagWord &operator=(const NxCtxFlag &) { return *this; }
+#endif
+};
+#ifdef NXU_FLAGS_IN_CTX
+NXU_FLAG NxCtxFlag &NxCtxFlag::operator=(const NxFlagWord &flag) { value = flag.value; return *this; }
+#else
+NXU_FLAG NxCtxFlag &NxCtxFlag::operator=(const NxFlagWord &) { return *this; }
+#endif
+"""
+RECOMPIA_CTX_EDITS = [
+    (b"    double df[2];    double f64[2];\n    V128 &operator=(const V128 &o) { *(__m128i *)this = *(const __m128i *)&o; return *this; }\n} V128;\n",
+     b"    double df[2];    double f64[2];\n    V128 &operator=(const V128 &o) { *(__m128i *)this = *(const __m128i *)&o; return *this; }\n} V128;\n"
+     + FLAG_TYPES),
+    (b"    uint32_t N, Z, C, V;         /* PSTATE.NZCV, each 0 or 1 */", b"    NxCtxFlag N, Z, C, V;        /* PSTATE.NZCV, each 0 or 1 */"),
+]
+RECOMPIA_LOCALS_EDITS = [
+    (b"    uint32_t N, Z, C, V;   // packed flags, each 0 or 1\n", b"    NxFlagWord N, Z, C, V;   // packed flags, each 0 or 1\n"),
+    (b"(b as added: ~x for a subtract) or the logic result (a)\n",
+     b"(b as added: ~x for a subtract) or the logic result (a)\n    bool L = uint32_t(N) != uint32_t(V);   // signed less than\n"),
+]
 
 
 # 12-07: the Arm reciprocal square-root estimate (FRSQRTE) searched for its result one step at a time, up to ~380
@@ -91,26 +132,66 @@ static inline uint32_t recip_sqrt_estimate(uint32_t a) {       /* a in 128..511 
 }"""
 
 
+def edit(text, edits, name):
+    for old, new in edits:
+        if text.count(old) != 1:
+            raise ValueError(f"Unsupported nxrecomp/{name}: {old[:60]!r}")
+        text = text.replace(old, new)
+    return text
+
+
 def patch_fpexact(original):
-    text = original.replace(b"\r\n", b"\n")
-    if text.count(RSQRTE_SEARCH) != 1:
-        raise ValueError("Unsupported nxrecomp/fpexact.h for the PS5 FRSQRTE table")
     search = RSQRTE_SEARCH.replace(b"recip_sqrt_estimate(", b"recip_sqrt_estimate_search(", 1)
-    return text.replace(RSQRTE_SEARCH, search + b"\n" + RSQRTE_TABLE)
+    return edit(original.replace(b"\r\n", b"\n"), [
+        (RSQRTE_SEARCH, search + b"\n" + RSQRTE_TABLE),
+        # only reached for a NaN: out of the way of the code that runs
+        (b"static inline float fp_nan_result32(", b"__attribute__((noinline, cold)) static float fp_nan_result32("),
+        (b"static inline double fp_nan_result64(", b"__attribute__((noinline, cold)) static double fp_nan_result64("),
+    ], "fpexact.h")
+
+
+def estimate_tables():
+    """The estimates of FRSQRTE and FRECPE, placed in the top fraction bits of a float (recip_*_estimate of fpexact.h)."""
+    def root(a):
+        a = a * 2 + 1 if a < 256 else ((a >> 1 << 1) + 1) * 2
+        b = 512
+        while a * (b + 1) * (b + 1) < 1 << 28:
+            b += 1
+        return (b + 1) // 2
+
+    roots = [root(0x80 | (i & 255) >> 1 if i & 256 else 0x100 | i) for i in range(512)]
+    inverses = [((1 << 19) // ((256 + i) * 2 + 1) + 1) // 2 for i in range(256)]
+    text = "namespace nxp {\n"
+    for name, values in ("rsqrte_table", roots), ("recpe_table", inverses):
+        text += f"inline constexpr uint32_t {name}[{len(values)}] = {{\n"
+        for i in range(0, len(values), 8):
+            text += "    " + " ".join(f"0x{(v & 255) << 15:06x}," for v in values[i:i + 8]) + "\n"
+        text += "};\n"
+    return text + "}\n"
+
+
+def patch_neon(original):
+    # The packed versions rely on the results of exactly this version.
+    if hashlib.sha256(original).hexdigest() != "cc667aceafa6db6e9c6977a64b91f9926e68b08c58d1d07535ac41fe81813b9b":
+        raise ValueError("Unsupported nxrecomp/neon.h for the PS5 packed helpers")
+    text = original
+    for name in REPLACED:
+        text = re.sub(rb"\b" + name + rb"\(", name + b"_scalar(", text)
+    end = text.rindex(b"#endif")
+    packed = Path(__file__).with_name("neon_packed.h").read_bytes().replace(b"\r\n", b"\n")
+    return text[:end] + estimate_tables().encode() + packed + b"\n" + text[end:]
 
 
 def prepare(source, destination, flags):
-    headers = {path.name: path.read_bytes() for path in source.glob("*.h")}
-    original = headers["neon.h"].replace(b"\r\n", b"\n")
-    # The splice relies on the scalar operation ordering and NaN rules of this version.
-    if hashlib.sha256(original).hexdigest() != "cc667aceafa6db6e9c6977a64b91f9926e68b08c58d1d07535ac41fe81813b9b":
-        raise ValueError("Unsupported nxrecomp/neon.h for the PS5 packed-float helper")
-    signature = b"static inline void v_f3v("
-    start = original.index(signature)
-    end = original.index(b"\n}", start) + 2
-    scalar = original[start:end].replace(b"v_f3v(", b"v_f3v_scalar(", 1)
-    headers["neon.h"] = original[:start] + scalar + b"\n\n" + PACKED.encode() + original[end:]
+    headers = {path.name: path.read_bytes() for path in sorted(source.glob("*.h"))}
+    headers["neon.h"] = patch_neon(headers["neon.h"].replace(b"\r\n", b"\n"))
     headers["fpexact.h"] = patch_fpexact(headers["fpexact.h"])
+    headers["ctx.h"] = edit(headers["ctx.h"].replace(b"\r\n", b"\n"), CTX_EDITS, "ctx.h")
+    if "locals.h" in headers:
+        headers["ctx.h"] = edit(headers["ctx.h"], RECOMPIA_CTX_EDITS, "ctx.h")
+        headers["locals.h"] = edit(headers["locals.h"].replace(b"\r\n", b"\n"), RECOMPIA_LOCALS_EDITS, "locals.h")
+
+    headers["game_unit.h"] = Path(__file__).with_name("game_unit.h").read_bytes().replace(b"\r\n", b"\n")
 
     digest = hashlib.sha256(Path(__file__).with_name("compile-game.sh").read_bytes())
     for flag in flags:

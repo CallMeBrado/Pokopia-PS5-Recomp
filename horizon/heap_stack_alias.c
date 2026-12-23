@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "heap_stack_alias.h"
+#include "heap.h"
 
 #include <string.h>
 
@@ -33,7 +34,7 @@ static int32_t protect_source(HznHeapStackAliasSlot *slot, bool inaccessible)
     const int32_t result = VirtualProtect(source, size, protection, &previous)
         ? 0 : (int32_t)GetLastError();
 #else
-    const int protection = inaccessible ? PROT_NONE : PROT_READ | PROT_WRITE;
+    const int protection = inaccessible ? PROT_NONE : HZN_HEAP_PROTECTION;
     const int32_t result = sceKernelMprotect(source, size, protection);
 #endif
     if (!result)
