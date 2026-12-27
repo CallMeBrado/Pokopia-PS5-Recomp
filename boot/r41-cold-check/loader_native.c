@@ -120,6 +120,14 @@ static bool game_is_300(void)
     return is_300 > 0;
 }
 
+#ifdef POKOPIA_GFX
+/* main's build ID, for what must match the running game: the mods' mappings and Link Play's rooms */
+static const char *game_main_build_id(void)
+{
+    return game_is_300() ? "24b7f2793553d9d274609fdd0db4b90f032c50db" : "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e";
+}
+#endif
+
 static uint64_t main_addr(uint64_t address)
 {
     if (game_is_300())
@@ -8937,7 +8945,8 @@ int pokopia_guest_probe(FILE *log)
     }
 #ifdef POKOPIA_GFX
     {
-        const PokopiaLinkPlayHooks linkplay_hooks = { .log = linkplay_log, .state_changed = linkplay_state_changed };
+        const PokopiaLinkPlayHooks linkplay_hooks = { .log = linkplay_log, .state_changed = linkplay_state_changed,
+                                                         .build = game_main_build_id };
         pokopia_linkplay_init(&linkplay_hooks);
     }
 #if defined(__PROSPERO__)
@@ -9061,9 +9070,9 @@ int pokopia_guest_probe(FILE *log)
         const char *version = pokopia_game && pokopia_game->game_version ? pokopia_game->game_version : "";
         hzn_romfs_root = game_romfs_root(); /* the mods' patches read the game's files */
         if (game_is_300())
-            pokopia_mods_start("3.0.0", "24b7f2793553d9d274609fdd0db4b90f032c50db");
+            pokopia_mods_start("3.0.0", game_main_build_id());
         else if (!strncmp(version, "2.0.1", 5))
-            pokopia_mods_start("2.0.1", "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e");
+            pokopia_mods_start("2.0.1", game_main_build_id());
         fprintf(probe_log, "Mods: %u running of %u installed (mods-log.txt)\n", pokopia_mods_running(),
                 pokopia_mods_installed());
         fflush(probe_log);

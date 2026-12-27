@@ -52,6 +52,9 @@ int pokopia_mods_import(char *message, size_t room);
 /* How many .pkmod files are in POKOPIA_MODS_DIR, and how many run now. */
 unsigned pokopia_mods_installed(void);
 unsigned pokopia_mods_running(void);
+/* Link Play: the mods that change gameplay (scope "all") as they started, "id@version" in sorted order; NULL past the
+ * last. Everyone in a room must run the same ones. */
+const char *pokopia_mods_gameplay(unsigned i);
 
 /* --- Port settings > Game > Mods: the Mods page (osk.c). Rows are the mods the loader found at this start, in its order.
  * Calls from the menu's thread; setting changes reach a running mod on the game's thread at its next frame. --- */

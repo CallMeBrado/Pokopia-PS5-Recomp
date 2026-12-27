@@ -11,6 +11,7 @@
 typedef struct {
     void (*log)(const char *line);  /* one line, no newline; called from the module's thread too */
     void (*state_changed)(void);    /* signal ldn:u's state-change event */
+    const char *(*build)(void);     /* the running game's main build ID (hex); peers must have the same one */
 } PokopiaLinkPlayHooks;
 
 void pokopia_linkplay_init(const PokopiaLinkPlayHooks *hooks);

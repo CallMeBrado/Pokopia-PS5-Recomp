@@ -172,8 +172,8 @@ from going online.
 
 - Everyone needs the same game version: **Pokopia 2.0.1 (update 655360) or 3.0.0**. Players on different
   versions can't join each other.
-- PC players use Recompia with no mods (or exactly the same mods): rooms only show to players whose game
-  and mods match.
+- Everyone needs the same gameplay mods, or none, on PS5 and PC alike: rooms only show to players whose game
+  version and gameplay mods match. Mods that change only how the game looks or sounds don't matter.
 - A room you can't see usually means nobody with a matching game is hosting a public room at the moment.
 
 ## DLC

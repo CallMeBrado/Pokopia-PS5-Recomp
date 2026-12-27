@@ -1154,6 +1154,28 @@ void pokopia_mods_setting_change(unsigned mod, unsigned i, int step)
     queue_change(&c);
 }
 
+static char **gameplay_mods; /* Link Play: filled once at the start, read by the co-op module's callers after it */
+static unsigned gameplay_count;
+
+static void gameplay_mod(void *user, const char *id_at_version)
+{
+    (void)user;
+    char **grown = realloc(gameplay_mods, (gameplay_count + 1) * sizeof *grown);
+    if (!grown)
+        return;
+    gameplay_mods = grown;
+    char *copy = strdup(id_at_version);
+    if (copy)
+        gameplay_mods[gameplay_count++] = copy;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+const char *pokopia_mods_gameplay(unsigned i) { return i < gameplay_count ? gameplay_mods[i] : NULL; }
+
 void pokopia_mods_start(const char *game_version, const char *build_id)
 {
     mkdir(POKOPIA_MODS_DIR, 0777);
@@ -1280,6 +1302,9 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
                 address <= point_high)
                 set_bit(active_bits, address);
         }
+    mt_loader_gameplay_mods(loader, gameplay_mod, NULL);
+    if (gameplay_count)
+        qsort(gameplay_mods, gameplay_count, sizeof *gameplay_mods, by_name);
     pokopia_mods_active = running_count > 0;
     if (data_mods && !running_count)
         running_count = 1; /* a data mod counts as running in the menu */
@@ -1333,6 +1358,7 @@ void pokopia_mods_note_thread(Ctx *context) { (void)context; }
 void pokopia_mods_frame(void) {}
 void pokopia_mods_pad(HznHidPad *pad) { (void)pad; }
 unsigned pokopia_mods_running(void) { return 0; }
+const char *pokopia_mods_gameplay(unsigned i) { (void)i; return NULL; }
 unsigned pokopia_mods_list_count(void) { return 0; }
 bool pokopia_mods_list_row(unsigned i, PokopiaModRow *row) { (void)i, (void)row; return false; }
 bool pokopia_mods_list_switch(unsigned i, char *message, size_t room) { (void)i, (void)message, (void)room; return false; }

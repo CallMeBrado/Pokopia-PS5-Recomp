@@ -3,6 +3,7 @@
  * (GPL-3.0-or-later): mode auto, internet play through a relay with no room code, so the room is listed
  * there and Visit a Friend lists the relay's rooms. */
 #include "linkplay.h"
+#include "mods.h"
 #include "../third_party/pokopia-coop/coop_int.h"
 
 #include "port_settings.h"
@@ -19,9 +20,6 @@
 
 /* Recompia's public relay (launcher/src/linkplay-model.js PUBLIC_RELAY). The module takes an IPv4 address. */
 #define LINKPLAY_RELAY "204.216.111.91:47610"
-/* Main's build ID: the port runs only the 2.0.1 main (ps5/builder/pipeline.py MAIN_BUILD_ID); peers compare
- * its first 16 hex digits, and the room list shows a room only to players of the same build. */
-#define LINKPLAY_MAIN_BUILD "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e"
 #define LINKPLAY_UID_FILE "/data/pokopia/linkplay-uid.txt"
 
 static PokopiaLinkPlayHooks hooks;
@@ -55,10 +53,12 @@ static void hook_state(void *user, int state)
         hooks.state_changed();
 }
 
+/* The room list shows a room only to players whose game (the first 16 hex digits of main's build ID) and gameplay
+ * mods are the same: 2.0.1 and 3.0.0 don't mix. */
 static const char *hook_build(void *user)
 {
     (void)user;
-    return LINKPLAY_MAIN_BUILD;
+    return hooks.build ? hooks.build() : NULL;
 }
 
 static uint64_t hook_mods(void *user, char *what, size_t n)
@@ -66,7 +66,18 @@ static uint64_t hook_mods(void *user, char *what, size_t n)
     (void)user;
     if (n)
         what[0] = '\0';
-    return 0; /* no gameplay mods: the same as PC players with Recompia's defaults */
+    /* as Recompia's coop_hook_mods: each running gameplay mod's "id@version", in order; 0 without any */
+    uint64_t fingerprint = 0;
+    size_t used = 0;
+    const char *mod;
+    for (unsigned i = 0; (mod = pokopia_mods_gameplay(i)) != NULL; ++i) {
+        fingerprint = coop_mods_add(fingerprint, mod);
+        if (used < n) {
+            const int wrote = snprintf(what + used, n - used, "%s%s", i ? ", " : "", mod);
+            used += wrote > 0 ? (size_t)wrote : 0;
+        }
+    }
+    return fingerprint;
 }
 
 static int hex_ok(const char *s)
