@@ -200,7 +200,8 @@ Send it from the setup page (above), or:
 
 **The port sends anonymous reports by default** to help find and fix problems: whether the game is
 loading or being played, the port version, which console model and system software it runs on, the
-port's own log, and a small screenshot every few minutes, taken silently. Reports carry a random ID made on your console, nothing that identifies you,
+port's own log, and a small screenshot every few minutes, taken silently. The maintainer can also watch a game live:
+the port sends pictures only while someone is watching, and they are never saved. Reports carry a random ID made on your console, nothing that identifies you,
 your console or your account, and the server keeps no IP addresses. To turn them off, open **Port
 settings** and set **Send anonymous logs** to **Off**. Details: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
