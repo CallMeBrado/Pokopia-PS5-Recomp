@@ -45,7 +45,7 @@ port and the translated game code, but none of the game's files: you add those f
 The easiest way to add them: start the game. Without game files it opens a setup screen with a web
 address (for example `http://192.168.1.20:8080`). Open that address in a browser on a computer on the
 same network and send your `.nup`, or the `exefs` and `romfs` folders from `updates/655360`. The same
-page takes your DLC `.nsp` and a save (the folder with `G00`, `S00` and `B00`). When the files are in,
+page takes your DLC `.nsp` and a save (the folder with `G00`, `S00` and `B00`, and `E00` from game 3.0.0). When the files are in,
 press **Restart game** on the TV. Uploads go through the console's FTP server, which the game starts
 for the setup if none is running.
 
@@ -138,6 +138,11 @@ port saves these options at `/data/pokopia/port-settings.ini`.
 hour while you play, and keeps the three newest copies plus one a day for four earlier days. Pick one with Left and
 Right, then confirm: the game restarts with it, and your save as it was becomes a backup too. The copies are in the
 `backups` folder of your profile's save.
+
+**Emulator save** (Game tab) copies your Pokopia save from Mariachii or ProsperoEden on the same PS5. With several saves,
+pick one with Left and Right, then confirm: the game restarts with it, and your save as it was becomes a backup. The
+emulator's save is only read, never changed. The setup screen offers the same with Triangle, and the game asks the
+first time you start it without a save. A save from game 3.0.0 does not work with 2.0.1 game files.
 
 **Data folder** (System tab) sets where the port keeps your saves, settings, mods, DLC and screenshots: `/data/pokopia` on
 the console, or `pokopia-data` in the game's own folder, so they are on the same drive as the game. Changing it restarts

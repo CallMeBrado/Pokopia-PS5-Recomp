@@ -22,7 +22,8 @@ holding them: <code>updates/655360</code>, or the whole dump). Only <code>exefs<
 again to use it.</p>
 <div class=drop id=dlcdrop>Drop the <code>.nsp</code> here, or <label class=btn>choose an .nsp<input type=file id=dlcpick accept=.nsp multiple hidden></label></div>
 <p id=dlcstate class=muted></p></div>
-<div class=card><h2>Save</h2><p>Import a save: choose the folder that holds <code>G00</code>, <code>S00</code> and <code>B00</code>.
+<div class=card><h2>Save</h2><p>Import a save: choose the folder that holds <code>G00</code>, <code>S00</code> and <code>B00</code>
+(and <code>E00</code>, from game 3.0.0).
 The save on the PS5 is backed up first, to <code>/data/pokopia/save-backups</code>.</p>
 <div class=drop id=savedrop>Drop the save folder here, or <label class=btn>choose a folder<input type=file id=savepick webkitdirectory multiple hidden></label></div>
 <p id=savestate class=muted></p></div>
@@ -63,10 +64,10 @@ await Promise.all([worker(),worker(),worker()]);
 $('pbar').style.width='100%';return true}
 catch(e){alert('Stopped: '+(e||'the PS5 did not answer')+'\nSend the same files again to finish: what arrived is kept.');return false}finally{busy=false}}
 
-/* folders: the part from exefs/ or romfs/ (game), or from G00/ S00/ B00/ (save) */
+/* folders: the part from exefs/ or romfs/ (game), or from G00/ S00/ B00/ E00/ (save) */
 function target(rel,kind){const parts=rel.split('/');for(let i=0;i<parts.length;i++){const p=parts[i].toLowerCase();
 if(kind=='game'&&(p=='exefs'||p=='romfs'))return [p].concat(parts.slice(i+1)).join('/');
-if(kind=='save'&&(p=='g00'||p=='s00'||p=='b00'))return [parts[i].toUpperCase()].concat(parts.slice(i+1)).join('/');}return null}
+if(kind=='save'&&(p=='g00'||p=='s00'||p=='b00'||p=='e00'))return [parts[i].toUpperCase()].concat(parts.slice(i+1)).join('/');}return null}
 async function sendFolder(list,kind){const jobs=[];for(const f of list){const t=target(f.webkitRelativePath||f._rel||f.name,kind);
 if(t&&t.split('/').length>1&&!t.endsWith('/'))jobs.push([f,t])}
 if(!jobs.length){alert(kind=='game'?'No exefs or romfs folder in what you picked.':'No G00, S00 or B00 folder in what you picked.');return}

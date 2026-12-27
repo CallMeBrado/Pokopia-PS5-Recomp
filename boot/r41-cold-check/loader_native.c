@@ -360,6 +360,11 @@ static atomic_bool prompt_dirty;
 /* 1.5.0: the prompt also asks a mod's yes / no question (or the "quit?" a mod asked for): prompt_mod, with its title */
 static bool prompt_mod;
 static char prompt_title[64];
+/* 1.5.3: or whether to copy an emulator's save, at a start without a save: as soon as the game reads the pad, before it
+ * asks for the language (a first start has no title screen until then) */
+static bool prompt_import;
+static HznFoundSave prompt_import_save;
+static atomic_bool title_seen;
 
 /* Called with pad_mutex held, on the pad as the guest would see it. */
 static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
@@ -372,7 +377,7 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
         if (prompt_request > 0) {
             memcpy(prompt_message, pokopia_save_message, sizeof prompt_message);
             prompt_message[sizeof prompt_message - 1] = '\0';
-            prompt_mod = false;
+            prompt_mod = prompt_import = false;
             prompt_open = true;
             prompt_armed = false;
             prompt_choice = 1;
@@ -384,12 +389,29 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
     if (!prompt_open && !menu_open && !menu_release_wait && !atomic_load_explicit(&osk_active, memory_order_acquire) &&
         pokopia_mods_question_take(prompt_title, sizeof prompt_title, prompt_message, sizeof prompt_message)) {
         prompt_mod = true;
+        prompt_import = false;
         prompt_open = true;
         prompt_armed = false;
         prompt_choice = 1;
         prompt_since_ms = now_ms;
         atomic_store_explicit(&prompt_dirty, true, memory_order_release);
         fprintf(probe_log, "Mod question (%s): asking the player\n", prompt_title);
+    }
+    if (!prompt_open && !menu_open && !menu_release_wait && !atomic_load_explicit(&osk_active, memory_order_acquire) &&
+        hzn_save_import_offer(&prompt_import_save)) {
+        char when[32];
+        hzn_save_import_when(&prompt_import_save, when, sizeof when);
+        snprintf(prompt_title, sizeof prompt_title, "Copy your emulator save?");
+        snprintf(prompt_message, sizeof prompt_message,
+                 "Found your Pokopia save from %s, played %s. Copy it here and carry on? The game restarts, and the "
+                 "emulator's save is not changed.", prompt_import_save.from, when);
+        prompt_mod = prompt_import = true; /* the same dialog as a mod's question */
+        prompt_open = true;
+        prompt_armed = false;
+        prompt_choice = 0;
+        prompt_since_ms = now_ms;
+        atomic_store_explicit(&prompt_dirty, true, memory_order_release);
+        fprintf(probe_log, "Save import: asking the player (%s)\n", prompt_import_save.from);
     }
     if (!prompt_open)
         return false;
@@ -412,7 +434,21 @@ static bool save_prompt_pad(HznHidPad *pad, uint64_t now_ms)
         if (answer >= 0) {
             prompt_open = false;
             menu_release_wait = true; /* the game sees nothing until these buttons are let go */
-            if (prompt_mod) {
+            if (prompt_import) {
+                char why[160] = "";
+                bool restarting = false;
+                if (!answer)
+                    hzn_save_import_decline();
+                else if (hzn_save_import_request(account_save_root, &prompt_import_save, why, sizeof why))
+                    restarting = pokopia_mods_relaunch();
+                fprintf(probe_log, "Save import: the player said %s%s%s\n", answer ? "yes" : "no", *why ? "; " : "", why);
+                if (answer) {
+                    snprintf(pokopia_notice_text, sizeof pokopia_notice_text, "%s",
+                             *why ? why : restarting ? "Restarting with your save..."
+                                                     : "Close Pokopia and start it again to use your save.");
+                    __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
+                }
+            } else if (prompt_mod) {
                 pokopia_mods_question_answer(answer);
                 fprintf(probe_log, "Mod question (%s): the player said %s\n", prompt_title, answer ? "yes" : "no");
             } else {
@@ -5192,6 +5228,9 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
                      "Your save looks damaged. Port settings > System > Save backups can go back.");
             __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
         }
+        if (atomic_load_explicit(&title_seen, memory_order_acquire) &&
+            hzn_save_import_result(pokopia_notice_text, sizeof pokopia_notice_text))
+            __atomic_add_fetch(&pokopia_notice_seq, 1, __ATOMIC_RELEASE);
 #endif
         const unsigned seq = __atomic_load_n(&pokopia_notice_seq, __ATOMIC_ACQUIRE);
         const uint64_t now_ms = stat_now_ns() / 1000000u;
@@ -5257,6 +5296,10 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
         extern volatile int pokopia_title_drawn;
         const bool title = pokopia_title_drawn != 0;
         pokopia_title_drawn = 0;
+#if defined(__PROSPERO__)
+        if (title)
+            atomic_store_explicit(&title_seen, true, memory_order_release);
+#endif
         float alpha = live_output.banner_alpha + (title ? 0.1f : -0.2f);
         live_output.banner_alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
         if (live_output.present) {
@@ -8867,6 +8910,7 @@ int pokopia_guest_probe(FILE *log)
     snprintf(account_save_root, sizeof account_save_root, "%s", pokopia_save_root());
     fprintf(probe_log, "Save: %s\n", pokopia_save_profile_note());
     /* 1.5.1, issue #19: finish a save that was cut off, go back to a backup if asked, and make today's. */
+    hzn_save_import_game(pokopia_game ? pokopia_game->game_version : NULL); /* 1.5.3: an emulator's save, if asked for */
     hzn_save_backup_start(account_save_root, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, probe_log);
     /* The save folder open to the console's FTP server: back up, move a save between the PS5 and a PC. */
     fprintf(probe_log, "Save folder permissions opened: %d entries\n", hzn_save_open_permissions(POKOPIA_SAVE_TOP));

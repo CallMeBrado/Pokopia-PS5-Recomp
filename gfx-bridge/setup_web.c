@@ -201,7 +201,7 @@ static bool query_value(const Request *r, const char *key, char *out, size_t roo
     return false;
 }
 
-/* A safe path below the root: game files under exefs/ or romfs/, a save under G00/, S00/ or B00/; no "..",
+/* A safe path below the root: game files under exefs/ or romfs/, a save under G00/, S00/, B00/ or E00/; no "..",
  * no absolute or odd names. */
 static bool safe_path(const char *kind, const char *path)
 {
@@ -218,7 +218,8 @@ static bool safe_path(const char *kind, const char *path)
     if (!game && strcmp(kind, "save"))
         return false;
     if (game ? strncmp(path, "exefs/", 6) && strncmp(path, "romfs/", 6)
-             : strncmp(path, "G00/", 4) && strncmp(path, "S00/", 4) && strncmp(path, "B00/", 4))
+             : strncmp(path, "G00/", 4) && strncmp(path, "S00/", 4) && strncmp(path, "B00/", 4) &&
+                   strncmp(path, "E00/", 4))
         return false;
     if (strlen(path) > 400)
         return false;

@@ -217,7 +217,24 @@ static bool same_player_file(const char *a, const char *b)
     return same;
 }
 
+/* A new backup's name, the time now; a second or more later when that one is taken (a start can make two at once). */
+static bool new_name(char name[HZN_BACKUP_NAME])
+{
+    char path[PATH_ROOM];
+    time_t clock = time(NULL);
+    for (int i = 0; i < 10; ++i, ++clock) {
+        struct tm when;
+        if (!gmtime_r(&clock, &when) || !strftime(name, HZN_BACKUP_NAME, "%Y-%m-%d_%H-%M-%S", &when))
+            return false;
+        snprintf(path, sizeof path, "%s/backups/%s", save_root, name);
+        if (!exists(path))
+            return true;
+    }
+    return false;
+}
+
 static const char meanwhile[] = "the game saved meanwhile", have_it[] = "there is one of this save";
+static char have_name[HZN_BACKUP_NAME]; /* that one */
 
 /* "" on success, else why there is no new backup. */
 static const char *make_backup(void)
@@ -237,8 +254,10 @@ static const char *make_backup(void)
     const unsigned count = list(names, HZN_BACKUPS_LISTED);
     for (unsigned i = 0; i < count; ++i) {
         snprintf(path, sizeof path, "%s/backups/%s", save_root, names[i]);
-        if (same_player_file(path, account))
+        if (same_player_file(path, account)) {
+            snprintf(have_name, sizeof have_name, "%s", names[i]);
             return have_it;
+        }
     }
     snprintf(path, sizeof path, "%s/backups", save_root);
     mkdir(path, 0777);
@@ -253,10 +272,10 @@ static const char *make_backup(void)
         remove_folder(partial, 0);
         return meanwhile;
     }
-    const time_t now = time(NULL);
-    struct tm when;
-    if (!gmtime_r(&now, &when) || !strftime(name, sizeof name, "%Y-%m-%d_%H-%M-%S", &when))
+    if (!new_name(name)) {
+        remove_folder(partial, 0);
         return "no clock";
+    }
     snprintf(final, sizeof final, "%s/backups/%s", save_root, name);
     if (rename(partial, final)) {
         remove_folder(partial, 0);
@@ -297,6 +316,28 @@ static void begin(void)
     pthread_attr_destroy(&attr);
 }
 
+/* The save that is about to be replaced stays: as a backup, or in before-restore when it is damaged. When there is a
+ * backup of it already, that one becomes the newest: an old one would be thinned out (prune) by the next backup, which
+ * starts right after this. Not the one `asked` for, which is about to be put in place. */
+static bool keep_current(const char *asked)
+{
+    char aside[PATH_ROOM];
+    snprintf(aside, sizeof aside, "%s/before-restore", save_root);
+    remove_folder(aside, 0);
+    if (!hzn_save_folder_whole(account))
+        return copy_folder(account, aside, 0);
+    const char *const why = make_backup();
+    if (why == have_it && (!asked || strcmp(asked, have_name))) {
+        char old[PATH_ROOM], now[PATH_ROOM], name[HZN_BACKUP_NAME];
+        if (!new_name(name))
+            return false;
+        snprintf(old, sizeof old, "%s/backups/%s", save_root, have_name);
+        snprintf(now, sizeof now, "%s/backups/%s", save_root, name);
+        return !rename(old, now);
+    }
+    return !*why || why == have_it || !strcmp(why, "no save yet");
+}
+
 static void restore(uint64_t uid_hi, uint64_t uid_lo)
 {
     char request[PATH_ROOM], from[PATH_ROOM], name[HZN_BACKUP_NAME] = {0};
@@ -310,15 +351,8 @@ static void restore(uint64_t uid_hi, uint64_t uid_lo)
     const char *result = "no such backup";
     snprintf(from, sizeof from, "%s/backups/%s", save_root, name);
     if (read && name_ok(name) && is_folder(from)) {
-        /* The save replaced stays too: as a backup, or in before-restore when it is damaged. Not pruned here: the one
-         * asked for must still be there. */
-        char aside[PATH_ROOM];
-        snprintf(aside, sizeof aside, "%s/before-restore", save_root);
-        remove_folder(aside, 0);
-        const bool whole = hzn_save_folder_whole(account);
-        const char *const why = whole ? make_backup() : "";
-        if (whole ? *why && why != have_it && strcmp(why, "no save yet")
-                  : !copy_folder(account, aside, 0))
+        /* Not pruned here: the one asked for must still be there. */
+        if (!keep_current(name))
             result = "the current save could not be copied, so nothing was changed";
         else
             result = hzn_save_replace(save_root, uid_hi, uid_lo, from) ? "failed" : "done";
@@ -328,12 +362,278 @@ static void restore(uint64_t uid_hi, uint64_t uid_lo)
         fprintf(backup_log, "Save restore %s: %s\n", name, result);
 }
 
+/* --- a save from an emulator ------------------------------------------------------------------------------------- */
+
+static const char *import_base = "/data"; /* the test's own folder there */
+static const struct {
+    const char *name, *saves, *profiles;
+} emulators[] = {
+    /* /data/mariachii/save/<title id>/ for the first player, profiles/<number>/save/ for the others */
+    {"Mariachii", "mariachii/save", "mariachii/profiles"},
+    /* Eden's: save/0000000000000000/<user id>/<title id>/ */
+    {"ProsperoEden", "prosperoeden/user/nand/user/save", NULL},
+};
+static const char *const save_folders[] = {"G00", "S00", "B00", "E00"}; /* E00 since game 3.0.0 */
+static unsigned game_version;
+static char import_said[200];
+static int import_offer;
+
+static bool player_header(const char *folder, HznFoundSave *save)
+{
+    char path[PATH_ROOM];
+    unsigned char head[0x14];
+    struct stat info;
+    if (snprintf(path, sizeof path, "%s/G00/CMNDAT.BIN", folder) >= (int)sizeof path)
+        return false;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    const bool ok = !fstat(fd, &info) && S_ISREG(info.st_mode) && read(fd, head, sizeof head) == (ssize_t)sizeof head &&
+                    !memcmp(head, "\x87\x76\x22\x31", 4);
+    close(fd);
+    if (ok) {
+        save->played = info.st_mtime;
+        save->version = head[4] | (unsigned)head[5] << 8;
+    }
+    return ok;
+}
+
+/* Folders below `folder` that hold a Pokopia save; `left` bounds the folders looked at. */
+static void look_in(const char *folder, const char *from, int depth, unsigned *left, HznFoundSave *found, unsigned *count)
+{
+    if (*count >= HZN_IMPORTS_LISTED || !*left)
+        return;
+    --*left;
+    if (player_header(folder, &found[*count])) {
+        if ((size_t)snprintf(found[*count].folder, sizeof found->folder, "%s", folder) < sizeof found->folder) {
+            snprintf(found[*count].from, sizeof found->from, "%s", from);
+            ++*count;
+        }
+        return;
+    }
+    errno = 0;
+    DIR *dir = depth < 5 ? opendir(folder) : NULL;
+    static bool said;
+    if (!dir && errno && errno != ENOENT && backup_log && !said) { /* else it would look like there is no save */
+        said = true;
+        fprintf(backup_log, "Save import: %s can't be read (error %d)\n", folder, errno);
+    }
+    for (struct dirent *item; dir && (item = readdir(dir));) {
+        char below[PATH_ROOM];
+        struct stat info;
+        if (item->d_name[0] == '.' ||
+            snprintf(below, sizeof below, "%s/%s", folder, item->d_name) >= (int)sizeof below || stat(below, &info) ||
+            !S_ISDIR(info.st_mode))
+            continue;
+        look_in(below, from, depth + 1, left, found, count);
+    }
+    if (dir)
+        closedir(dir);
+}
+
+static int last_played_first(const void *a, const void *b)
+{
+    const time_t x = ((const HznFoundSave *)a)->played, y = ((const HznFoundSave *)b)->played;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static unsigned look_for_saves(HznFoundSave *found)
+{
+    unsigned count = 0;
+    for (size_t i = 0; i < sizeof emulators / sizeof emulators[0]; ++i) {
+        char path[PATH_ROOM], from[sizeof found->from];
+        unsigned left = 2000;
+        snprintf(path, sizeof path, "%s/%s", import_base, emulators[i].saves);
+        look_in(path, emulators[i].name, 0, &left, found, &count);
+        if (!emulators[i].profiles)
+            continue;
+        snprintf(path, sizeof path, "%s/%s", import_base, emulators[i].profiles);
+        DIR *dir = opendir(path);
+        for (struct dirent *item; dir && (item = readdir(dir));) {
+            if (item->d_name[0] == '.' || strlen(item->d_name) > 8)
+                continue;
+            snprintf(path, sizeof path, "%s/%s/%.8s/save", import_base, emulators[i].profiles, item->d_name);
+            snprintf(from, sizeof from, "%s profile %.8s", emulators[i].name, item->d_name);
+            look_in(path, from, 0, &left, found, &count);
+        }
+        if (dir)
+            closedir(dir);
+    }
+    qsort(found, count, sizeof *found, last_played_first);
+    return count;
+}
+
+unsigned hzn_save_import_list(HznFoundSave found[HZN_IMPORTS_LISTED])
+{
+    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER; /* the menu asks on the pad's thread and the drawing one */
+    static HznFoundSave known[HZN_IMPORTS_LISTED];
+    static unsigned count;
+    static time_t looked;
+    pthread_mutex_lock(&mutex);
+    const time_t now = time(NULL);
+    if (!looked || now - looked >= 5 || now < looked) {
+        count = look_for_saves(known);
+        looked = now;
+    }
+    memcpy(found, known, count * sizeof *found);
+    const unsigned n = count;
+    pthread_mutex_unlock(&mutex);
+    return n;
+}
+
+void hzn_save_import_when(const HznFoundSave *save, char *out, size_t room)
+{
+    struct tm local;
+    if (!localtime_r(&save->played, &local) || !strftime(out, room, "%b %d, %H:%M", &local))
+        snprintf(out, room, "-");
+}
+
+void hzn_save_import_game(const char *version)
+{
+    game_version = !version ? 0 : !strncmp(version, "2.0.1", 5) ? 381 : !strncmp(version, "3.0.0", 5) ? 600 : 0;
+}
+
+/* A game can't read a save made by a newer one. */
+static bool too_new(unsigned version, char *why, size_t room)
+{
+    if (!game_version || version <= game_version)
+        return false;
+    snprintf(why, room, "That save is from %s, and this is Pokopia %s. Update your game files first.",
+             version == 600 ? "Pokopia 3.0.0" : "a newer Pokopia", game_version == 600 ? "3.0.0" : "2.0.1");
+    return true;
+}
+
+void hzn_save_import_cancel(const char *root)
+{
+    char path[PATH_ROOM];
+    /* first the note that it is complete */
+    snprintf(path, sizeof path, "%s/import/from.txt", root);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/import", root);
+    remove_folder(path, 0);
+}
+
+bool hzn_save_import_request(const char *root, const HznFoundSave *save, char *why, size_t room)
+{
+    char path[PATH_ROOM], to[PATH_ROOM];
+    HznFoundSave now;
+    why[0] = '\0';
+    if (too_new(save->version, why, room))
+        return false;
+    hzn_save_import_cancel(root);
+    snprintf(path, sizeof path, "%s/import", root);
+    bool ok = !mkdir(path, 0777) || errno == EEXIST;
+    chmod(path, 0777);
+    snprintf(path, sizeof path, "%s/import/save", root);
+    ok = ok && (!mkdir(path, 0777) || errno == EEXIST);
+    chmod(path, 0777);
+    for (size_t i = 0; ok && i < sizeof save_folders / sizeof save_folders[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s", save->folder, save_folders[i]);
+        snprintf(to, sizeof to, "%s/import/save/%s", root, save_folders[i]);
+        if (is_folder(path))
+            ok = copy_folder(path, to, 1);
+    }
+    snprintf(to, sizeof to, "%s/import/save", root);
+    if (!ok) {
+        snprintf(why, room, "The save from %s could not be copied.", save->from);
+    } else if (!player_header(to, &now) || !hzn_save_folder_whole(to)) {
+        snprintf(why, room, "The save from %s is damaged, so it was not copied.", save->from);
+        ok = false;
+    }
+    if (ok) { /* only now does the next start use it */
+        snprintf(path, sizeof path, "%s/import/from.txt", root);
+        FILE *file = fopen(path, "w");
+        ok = file && fprintf(file, "%s\n", save->from) > 0;
+        if (file && fclose(file))
+            ok = false;
+        if (!ok)
+            snprintf(why, room, "The save could not be copied: the save folder can't be written.");
+    }
+    if (!ok)
+        hzn_save_import_cancel(root);
+    return ok;
+}
+
+static void import_requested(uint64_t uid_hi, uint64_t uid_lo)
+{
+    char path[PATH_ROOM], from[sizeof ((HznFoundSave *)0)->from] = {0};
+    HznFoundSave save;
+    snprintf(path, sizeof path, "%s/import/from.txt", save_root);
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return;
+    const bool read = fgets(from, sizeof from, file) != NULL;
+    fclose(file);
+    from[strcspn(from, "\r\n")] = '\0';
+    snprintf(path, sizeof path, "%s/import/save", save_root);
+    if (!read || !player_header(path, &save) || !hzn_save_folder_whole(path))
+        snprintf(import_said, sizeof import_said, "The emulator's save could not be read, so nothing was changed.");
+    else if (too_new(save.version, import_said, sizeof import_said))
+        ;
+    else if (hzn_save_ensure_account(save_root, uid_hi, uid_lo) ||
+             hzn_save_open_account(save_root, uid_hi, uid_lo, account) || !keep_current(NULL))
+        snprintf(import_said, sizeof import_said, "Your current save could not be backed up, so nothing was changed.");
+    else if (hzn_save_replace(save_root, uid_hi, uid_lo, path))
+        snprintf(import_said, sizeof import_said, "The save from %s could not be put in place.", from);
+    else
+        snprintf(import_said, sizeof import_said, "Your save from %s is ready.", from);
+    hzn_save_import_cancel(save_root);
+    if (backup_log)
+        fprintf(backup_log, "Save import (%s, version %u): %s\n", from, save.version, import_said);
+}
+
+bool hzn_save_import_result(char *out, size_t room)
+{
+    if (!import_said[0])
+        return false;
+    snprintf(out, room, "%s", import_said);
+    import_said[0] = '\0';
+    return true;
+}
+
+static void offer_import(void)
+{
+    char path[PATH_ROOM];
+    snprintf(path, sizeof path, "%s/G00/CMNDAT.BIN", account);
+    if (account[0] && exists(path))
+        return;
+    snprintf(path, sizeof path, "%s/import-declined.txt", save_root);
+    if (!exists(path))
+        __atomic_store_n(&import_offer, 1, __ATOMIC_RELEASE);
+}
+
+bool hzn_save_import_offer(HznFoundSave *save)
+{
+    if (!__atomic_exchange_n(&import_offer, 0, __ATOMIC_ACQ_REL))
+        return false;
+    HznFoundSave found[HZN_IMPORTS_LISTED];
+    const unsigned count = hzn_save_import_list(found);
+    for (unsigned i = 0; i < count; ++i)
+        if (!game_version || found[i].version <= game_version) {
+            *save = found[i];
+            return true;
+        }
+    return false;
+}
+
+void hzn_save_import_decline(void)
+{
+    char path[PATH_ROOM];
+    snprintf(path, sizeof path, "%s/import-declined.txt", save_root);
+    FILE *file = fopen(path, "w");
+    if (file)
+        fclose(file);
+}
+
 void hzn_save_backup_start(const char *root, uint64_t uid_hi, uint64_t uid_lo, FILE *log)
 {
     backup_log = log;
     hzn_save_log = log;
     snprintf(save_root, sizeof save_root, "%s", root);
-    if (hzn_save_open_account(root, uid_hi, uid_lo, account)) /* finishes a commit that was cut off, too */
+    const bool none = hzn_save_open_account(root, uid_hi, uid_lo, account) != 0; /* finishes a commit cut off, too */
+    import_requested(uid_hi, uid_lo);
+    offer_import();
+    if (none && hzn_save_open_account(root, uid_hi, uid_lo, account))
         return; /* no save yet; account is its path all the same */
     restore(uid_hi, uid_lo);
     begin();

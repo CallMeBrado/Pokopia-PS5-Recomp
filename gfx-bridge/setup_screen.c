@@ -9,6 +9,7 @@
 #include "vk_adapter.h"
 #include "../horizon/account_identity.h"
 #include "../horizon/hid.h"
+#include "../horizon/save_backup.h"
 #include "../horizon/save_profile.h"
 #include "../horizon/save_store.h"
 #include "../ps5/game-api/pokopia_game_api.h"
@@ -156,7 +157,7 @@ static void remove_tree(const char *path, int depth)
 static const char *web_apply_save(void *opaque)
 {
     (void)opaque;
-    static const char *const parts[] = { "G00", "S00", "B00" };
+    static const char *const parts[] = { "G00", "S00", "B00", "E00" }; /* E00 since game 3.0.0 */
     char staged[600];
     snprintf(staged, sizeof staged, SAVE_STAGE "/G00/CMNDAT.BIN");
     struct stat info;
@@ -171,7 +172,7 @@ static const char *web_apply_save(void *opaque)
     char backup[300];
     snprintf(backup, sizeof backup, SAVE_BACKUPS "/%" PRId64, (int64_t)time(NULL));
     mkdir(SAVE_BACKUPS, 0777);
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
         char from[600], to[600];
         snprintf(from, sizeof from, "%s/%s", account, parts[i]);
         snprintf(to, sizeof to, "%s/%s", backup, parts[i]);
@@ -181,17 +182,10 @@ static const char *web_apply_save(void *opaque)
                 return "The current save could not be backed up, so nothing was changed.";
         }
     }
-    /* put the new one in place */
-    for (size_t i = 0; i < 3; ++i) {
-        char from[600], to[600];
-        snprintf(from, sizeof from, SAVE_STAGE "/%s", parts[i]);
-        snprintf(to, sizeof to, "%s/%s", account, parts[i]);
-        if (!is_dir(from))
-            continue;
-        remove_tree(to, 0);
-        if (!copy_tree(from, to, 0))
-            return "The save could not be copied in. Your old save is in /data/pokopia/save-backups.";
-    }
+    /* put the new one in place, as one commit: nothing of the old save is left in it */
+    if (hzn_save_replace(SAVE_ROOT, HZN_OFFLINE_UID_WORD0, HZN_OFFLINE_UID_WORD1, SAVE_STAGE))
+        return "The save could not be copied in, so nothing was changed.";
+    hzn_save_import_cancel(SAVE_ROOT); /* the player chose this one over an emulator's */
     remove_tree(SAVE_STAGE, 0);
     mkdir(SAVE_STAGE, 0777);
     note("save imported (old save backed up)");
@@ -204,6 +198,62 @@ static int web_install_dlc(void *opaque, char *message, unsigned room)
     const int installed = pokopia_dlc_import(message, room);
     note(message);
     return installed;
+}
+
+/* --- 1.5.3: a save from an emulator on this PS5 (horizon/save_backup.c) ---------------------------------------- */
+
+static struct {
+    HznFoundSave save;
+    bool found, taken; /* taken: copied, and put in place when the game starts */
+    char line[240];
+    const char *button;
+} emulator;
+
+static void emulator_line(const char *why)
+{
+    char when[32];
+    hzn_save_import_when(&emulator.save, when, sizeof when);
+    emulator.button = "Copy it over";
+    if (why) {
+        snprintf(emulator.line, sizeof emulator.line, "%s", why);
+        emulator.button = "";
+    } else if (emulator.taken) {
+        snprintf(emulator.line, sizeof emulator.line, "Your save from %s (%s) is used when the game starts.",
+                 emulator.save.from, when);
+        emulator.button = "Don't use it";
+    } else {
+        snprintf(emulator.line, sizeof emulator.line, "Found your Pokopia save from %s, played %s.", emulator.save.from,
+                 when);
+    }
+}
+
+static void emulator_look(void)
+{
+    HznFoundSave found[HZN_IMPORTS_LISTED];
+    hzn_save_import_cancel(SAVE_ROOT); /* left from a setup that was not finished */
+    emulator.taken = false;
+    emulator.found = hzn_save_import_list(found) > 0;
+    emulator.line[0] = '\0';
+    emulator.button = "";
+    if (!emulator.found)
+        return;
+    emulator.save = found[0]; /* the last played; Port settings > Game > Emulator save has the others */
+    emulator_line(NULL);
+    note(emulator.line);
+}
+
+static void emulator_press(void)
+{
+    char why[200];
+    if (emulator.taken) {
+        hzn_save_import_cancel(SAVE_ROOT);
+        emulator.taken = false;
+        emulator_line(NULL);
+    } else {
+        emulator.taken = hzn_save_import_request(SAVE_ROOT, &emulator.save, why, sizeof why);
+        emulator_line(emulator.taken ? NULL : why);
+    }
+    note(emulator.line);
 }
 
 /* --- the screen ---------------------------------------------------------------------------------------------- */
@@ -235,6 +285,7 @@ bool pokopia_setup_run(FILE *log)
                                            .apply_save = web_apply_save, .install_dlc = web_install_dlc };
     mkdir("/data/pokopia", 0777);
     check_files();
+    emulator_look();
     if (pokopia_setup_web_start(&config, &web)) {
         char line[160];
         snprintf(line, sizeof line, "web page at %s; uploads written %s", web.address[0] ? web.address : "(no network)",
@@ -272,6 +323,11 @@ bool pokopia_setup_run(FILE *log)
         }
         if (files.ok && (pressed & 3)) /* Circle or Cross */
             starting = true;
+        bool emulator_changed = false;
+        if ((pressed & POKOPIA_OSK_X) && emulator.found && !starting) { /* Triangle */
+            emulator_press();
+            emulator_changed = true;
+        }
 
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -293,7 +349,7 @@ bool pokopia_setup_run(FILE *log)
          * button or a file check; send the display a frame only after a repaint, else one a second. */
         const double since_draw = (double)(now.tv_sec - last_draw.tv_sec) + (double)(now.tv_nsec - last_draw.tv_nsec) / 1e9;
         const double since_shown = (double)(now.tv_sec - last_shown.tv_sec) + (double)(now.tv_nsec - last_shown.tv_nsec) / 1e9;
-        const bool urgent = files.generation != drawn_files || starting;
+        const bool urgent = files.generation != drawn_files || starting || emulator_changed;
         bool repainted = false;
         if ((web.seq != drawn_web && since_draw >= 0.5) || urgent) {
             repainted = true;
@@ -307,6 +363,7 @@ bool pokopia_setup_run(FILE *log)
                 .file_size = web.file_size, .batch_done = web.batch_done, .batch_size = web.batch_size,
                 .files_done = web.files_done, .files_total = web.files_total, .speed = speed, .message = web.message,
                 .confirm_cross = settings.confirm == POKOPIA_CONFIRM_CROSS, .starting = starting,
+                .save_offer = emulator.line, .save_button = emulator.button,
             };
             pokopia_setup_draw(&view, pixels, extent.width, extent.height, bgra);
             pokopia_live_present_menu_flush(&live);

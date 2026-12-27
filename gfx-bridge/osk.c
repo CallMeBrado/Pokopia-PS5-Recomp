@@ -7,6 +7,7 @@
 #include "mods.h"
 #include "data_root.h"
 #include "../horizon/save_backup.h"
+#include "../horizon/save_profile.h"
 #include <stdio.h>
 
 #include <string.h>
@@ -522,7 +523,8 @@ static const unsigned char menu_tab_rows[POKOPIA_MENU_TABS][8] = {
     {POKOPIA_MENU_PROMPTS, POKOPIA_MENU_CONFIRM, POKOPIA_MENU_RUMBLE, POKOPIA_MENU_SPEAKER, POKOPIA_MENU_CLOSE},
     {POKOPIA_MENU_FPS, POKOPIA_MENU_DEBUG, POKOPIA_MENU_LINKPLAY, POKOPIA_MENU_DATA, POKOPIA_MENU_SAVES,
      POKOPIA_MENU_LOGS, POKOPIA_MENU_CLOSE},
-    {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_DLC, POKOPIA_MENU_MODS, POKOPIA_MENU_UPDATES, POKOPIA_MENU_CLOSE},
+    {POKOPIA_MENU_GAMEFILES, POKOPIA_MENU_EMUSAVE, POKOPIA_MENU_DLC, POKOPIA_MENU_MODS, POKOPIA_MENU_UPDATES,
+     POKOPIA_MENU_CLOSE},
 };
 
 static unsigned menu_tab_count(unsigned tab)
@@ -656,6 +658,13 @@ static void menu_change(PokopiaMenu *menu, int step)
         const unsigned count = hzn_save_backup_list(names);
         if (count)
             menu->save_pick = (menu->save_pick + (step > 0 ? 1u : count - 1u)) % count;
+        break;
+    }
+    case POKOPIA_MENU_EMUSAVE: { /* Left/Right: another one (A asks: import_ask) */
+        HznFoundSave found[HZN_IMPORTS_LISTED];
+        const unsigned count = hzn_save_import_list(found);
+        if (count)
+            menu->import_pick = (menu->import_pick + (step > 0 ? 1u : count - 1u)) % count;
         break;
     }
     case POKOPIA_MENU_DATA: { /* 1.5.1, issue #17: ask to restart with the other data folder */
@@ -863,6 +872,28 @@ static void saves_ask(PokopiaMenu *menu)
     menu->ask_relaunch = menu->ask_save = true;
 }
 
+/* A on Emulator save: ask to restart with a copy of the save shown. */
+static void import_ask(PokopiaMenu *menu)
+{
+    HznFoundSave found[HZN_IMPORTS_LISTED];
+    char title[sizeof menu->notice_title], text[sizeof menu->notice_text], when[32];
+    const unsigned count = hzn_save_import_list(found);
+    if (!count) {
+        ask(menu, "Emulator save", "No Pokopia save from Mariachii or ProsperoEden was found on this PS5. Save in the "
+                                   "game there first, then look here again.");
+        return;
+    }
+    menu->import_save = found[menu->import_pick < count ? menu->import_pick : 0];
+    hzn_save_import_when(&menu->import_save, when, sizeof when);
+    snprintf(title, sizeof title, "Copy your emulator save?");
+    snprintf(text, sizeof text,
+             "The game restarts with your save from %s (%s). Your save here is kept in Save backups; progress since you "
+             "last saved is lost. The emulator's save is not changed. %s restarts, any other button cancels.",
+             menu->import_save.from, when, confirm_name(menu->values.prompts, menu->values.confirm));
+    ask(menu, title, text);
+    menu->ask_relaunch = menu->ask_import = true;
+}
+
 static PokopiaMenuState hub_page_input(PokopiaMenu *menu, uint64_t buttons, uint64_t pressed, int ly, uint64_t now_ms,
                                        bool *changed)
 {
@@ -1066,6 +1097,15 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
                     return POKOPIA_MENU_OPEN;
                 }
             }
+            if (menu->ask_import) {
+                char why[200];
+                menu->ask_import = false;
+                if (!hzn_save_import_request(pokopia_save_root(), &menu->import_save, why, sizeof why)) {
+                    ask(menu, "Emulator save", why);
+                    menu->next_repeat_ms = now_ms + 380;
+                    return POKOPIA_MENU_OPEN;
+                }
+            }
             return POKOPIA_MENU_RESTART;
         }
         if (menu->ask_allow && (pressed & POKOPIA_OSK_A)) {
@@ -1078,6 +1118,7 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
         }
         if (pressed || (pushed && !was_pushed)) {
             menu->notice = menu->ask_restart = menu->ask_allow = menu->ask_relaunch = menu->ask_data = menu->ask_save = false;
+            menu->ask_import = false;
             menu->next_repeat_ms = now_ms + 380;
             *changed = true;
         }
@@ -1157,6 +1198,8 @@ PokopiaMenuState pokopia_menu_input(PokopiaMenu *menu, uint64_t buttons, uint64_
             return POKOPIA_MENU_CLOSED;
         if (menu->row == POKOPIA_MENU_SAVES)
             saves_ask(menu);
+        else if (menu->row == POKOPIA_MENU_EMUSAVE)
+            import_ask(menu);
         else
             menu_change(menu, 1);
         *changed = true;
@@ -1659,7 +1702,7 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
         "Frame rate cap", "Frame generation",
         "Upscaler",
         "FSR sharpness", "Render resolution", "Send anonymous logs", "Link Play", "DLC", "Game files", "Updates",
-        "Lossless Scaling file", "Mods", "Data folder", "Save backups", "Close",
+        "Lossless Scaling file", "Mods", "Data folder", "Save backups", "Emulator save", "Close",
     };
     const int row_h = (int)(100 * s), gap = (int)(14 * s), x = (int)(60 * s), w = (int)width - 2 * x;
     const int radius = (int)(16 * s);
@@ -1717,6 +1760,22 @@ void pokopia_menu_draw(const PokopiaMenu *menu, uint8_t *pixels, unsigned width,
             value = "None yet";
             if (count) {
                 hzn_save_backup_label(names[menu->save_pick < count ? menu->save_pick : 0], buffer, sizeof buffer);
+                value = buffer;
+            }
+        }
+        if (row == POKOPIA_MENU_EMUSAVE) {
+            HznFoundSave found[HZN_IMPORTS_LISTED];
+            const unsigned count = hzn_save_import_list(found);
+            value = "None found";
+            if (count) { /* the name, or the date to tell two with the same name apart */
+                const HznFoundSave *const save = &found[menu->import_pick < count ? menu->import_pick : 0];
+                bool twice = false;
+                for (unsigned i = 0; i < count; ++i)
+                    twice = twice || (&found[i] != save && !strcmp(found[i].from, save->from));
+                if (twice)
+                    hzn_save_import_when(save, buffer, sizeof buffer);
+                else
+                    snprintf(buffer, sizeof buffer, "%s", save->from);
                 value = buffer;
             }
         }
@@ -1883,15 +1942,38 @@ void pokopia_setup_draw(const PokopiaSetupView *v, uint8_t *pixels, unsigned wid
                   "Or copy the exefs and romfs folders by FTP to /data/homebrew/PPSA94011/game", 0.42f * s, muted);
     }
 
+    /* 1.5.3: a save from an emulator on this PS5, between the card and the button */
+    const bool offer = v->save_offer && v->save_offer[0];
+    if (offer) {
+        const int oy = (int)(698 * s), oh = (int)(66 * s), icon_r = (int)(20 * s);
+        round_rect(&c, x, oy, w, oh, r, card);
+        int right = x + w - (int)(36 * s);
+        if (v->save_button && v->save_button[0]) {
+            right -= text_width(v->save_button, 0.5f * s);
+            draw_text(&c, right, oy + (int)(42 * s), v->save_button, 0.5f * s, accent);
+            right -= (int)(14 * s) + icon_r;
+            button_icon(&c, right, oy + oh / 2, icon_r, 't');
+            right -= icon_r + (int)(20 * s);
+        }
+        const int left = x + (int)(36 * s);
+        float scale = 0.5f * s;
+        const int long_ = text_width(v->save_offer, scale);
+        if (long_ > right - left && long_ > 0)
+            scale = scale * (float)(right - left) / (float)long_;
+        draw_text(&c, left, oy + (int)(42 * s), v->save_offer, scale, ink);
+    }
+
     /* the button */
-    const int bw = (int)(420 * s), bh = (int)(84 * s), bx = ((int)width - bw) / 2, by = (int)(730 * s);
+    const int bw = (int)(420 * s), bh = (int)((offer ? 66 : 84) * s), bx = ((int)width - bw) / 2,
+              by = (int)((offer ? 780 : 730) * s);
     round_rect(&c, bx, by, bw, bh, (int)(18 * s), v->ok ? button : button_off);
     const char *label = v->starting ? "Restarting..." : "Restart game";
-    draw_text(&c, bx + (bw - text_width(label, 0.72f * s)) / 2, by + bh / 2 + (int)(22 * s), label, 0.72f * s, white);
+    draw_text(&c, bx + (bw - text_width(label, 0.72f * s)) / 2, by + bh / 2 + (int)((offer ? 15 : 22) * s), label, 0.72f * s, white);
     if (v->ok && !v->starting) {
         const int icon_r = (int)(24 * s), lx = bx + (bw - text_width("Restart game", 0.5f * s)) / 2 - icon_r;
-        button_icon(&c, lx, by + bh + (int)(40 * s), icon_r, v->confirm_cross ? 'x' : 'o');
-        draw_text(&c, lx + icon_r + (int)(14 * s), by + bh + (int)(56 * s), "Restart game", 0.5f * s, soft);
+        const int under = (int)((offer ? 26 : 40) * s);
+        button_icon(&c, lx, by + bh + under, icon_r, v->confirm_cross ? 'x' : 'o');
+        draw_text(&c, lx + icon_r + (int)(14 * s), by + bh + under + (int)(16 * s), "Restart game", 0.5f * s, soft);
     }
 }
 
