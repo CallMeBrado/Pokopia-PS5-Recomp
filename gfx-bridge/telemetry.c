@@ -25,6 +25,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +39,21 @@
 #define POKOPIA_PORT_VERSION "dev"
 #endif
 
-#define PROJECT "pokopia-ps5"
+#ifndef GAME_DATA_DIR
+#define GAME_DATA_DIR "/data/pokopia"
+#define GAME_REPORT_PROJECT "pokopia-ps5"
+#endif
+#define PROJECT GAME_REPORT_PROJECT
+
+/* 1: the reporting thread starts before the game loads, so start-up problems are reported as they happen. 0: once
+ * frames have been shown for 30 seconds, for a game whose start-up must not see another thread. A crash before that
+ * is still saved, and sent at the next start. */
+#ifndef PORT_REPORT_AT_BOOT
+#define PORT_REPORT_AT_BOOT 0
+#endif
+
+static atomic_bool opt_in, opted_out;
+static atomic_bool gpu_known;
 
 /* 1.2.6: what the console is, for the dashboard (nothing that identifies one console): the system
  * software version, the SoC's part number (a PS5 Pro has another chip) and the GPU's name. */
@@ -56,6 +71,7 @@ void pokopia_telemetry_set_gpu(const char *name, uint32_t vendor_id, uint32_t de
     snprintf(gpu_name, sizeof gpu_name, "%s", name ? name : "");
     gpu_vendor = vendor_id;
     gpu_device = device_id;
+    atomic_store(&gpu_known, true);
 }
 
 /* Called once on the reporting thread. Keeps only printable ASCII. */
@@ -82,7 +98,8 @@ static void describe_console(void)
         snprintf(soc, sizeof soc, "?");
     }
 #endif
-    snprintf(hardware, sizeof hardware, "soc %s, gpu %s", soc, gpu_name[0] ? gpu_name : "?");
+    const int gpu_ready = atomic_load(&gpu_known);
+    snprintf(hardware, sizeof hardware, "soc %s, gpu %s", soc, gpu_ready && gpu_name[0] ? gpu_name : "?");
     for (char *p = firmware; *p; ++p)
         if (*p < 0x20 || *p > 0x7e || *p == '"' || *p == '\\')
             *p = '?';
@@ -92,17 +109,17 @@ static void describe_console(void)
 }
 #define DEFAULT_HOST "logs.callmebrado.xyz"
 #define DEFAULT_PORT 80
-#define SETTINGS_FILE "/data/pokopia/port-settings.ini"
-#define SERVER_FILE "/data/pokopia/telemetry-server.txt"
-#define INSTALL_FILE "/data/pokopia/install-id.txt"
+#define SETTINGS_FILE GAME_DATA_DIR "/port-settings.ini"
+#define SERVER_FILE GAME_DATA_DIR "/telemetry-server.txt"
+#define INSTALL_FILE GAME_DATA_DIR "/install-id.txt"
 
 enum {
     BEAT_SECONDS = 60,
-    SHOT_FIRST_SECONDS = 60,   /* after the reporting thread starts (30 s of frames) */
+    SHOT_FIRST_SECONDS = PORT_REPORT_AT_BOOT ? 90 : 60, /* after the first frame, or the thread's own start */
     SHOT_EVERY_SECONDS = 300,
-    LOG_CHUNK = 48 * 1024,     /* log bytes per report */
+    LOG_CHUNK = 96 * 1024,     /* log bytes per report: over a minute of a busy game's log */
     LOG_SESSION_CAP = 4 << 20, /* log bytes per run */
-    FINAL_TAIL = 24 * 1024,
+    FINAL_TAIL = 64 * 1024,
 };
 
 volatile uint64_t pokopia_telemetry_frames;
@@ -114,9 +131,9 @@ static char host[128] = DEFAULT_HOST;
 static unsigned short port = DEFAULT_PORT;
 static char install_id[33], session_id[33];
 static volatile uint32_t server_ip;       /* network order; 0 = not resolved */
-static volatile int reporting;            /* the last settings read said on */
+static _Atomic int reporting;            /* the last settings read said on */
 static volatile off_t log_sent;           /* log bytes reported so far */
-static const char *volatile stop_reason;
+static _Atomic(const char *) stop_reason;
 /* How often to report and to send a screenshot (0: never); the server's answers set them. */
 static volatile unsigned report_every = BEAT_SECONDS, shot_every = SHOT_EVERY_SECONDS;
 static void note_live(const char *answer);
@@ -172,7 +189,7 @@ static void load_install_id(void)
         }
     }
     random_hex(install_id);
-    mkdir("/data/pokopia", 0777);
+    mkdir(GAME_DATA_DIR, 0777);
     file = fopen(INSTALL_FILE, "w");
     if (file) {
         fprintf(file, "%s\n", install_id);
@@ -325,6 +342,8 @@ static bool send_all(int fd, const void *data, size_t size, int timeout_ms)
 static bool http_post(const char *target, const char *type, const void *body, size_t size, int timeout_ms,
                       char *answer, size_t answer_size)
 {
+    if (!atomic_load(&opt_in) || !atomic_load(&reporting) || atomic_load(&opted_out))
+        return false;
     const uint32_t ip = server_ip;
     if (!ip)
         return false;
@@ -343,7 +362,7 @@ static bool http_post(const char *target, const char *type, const void *body, si
     }
     char head[512];
     const int head_size = snprintf(head, sizeof head,
-                                   "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: pokopia-ps5/%s\r\n"
+                                   "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " PROJECT "/%s\r\n"
                                    "Content-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
                                    target, host, POKOPIA_PORT_VERSION, type, size);
     ok = ok && head_size > 0 && (size_t)head_size < sizeof head && send_all(fd, head, (size_t)head_size, timeout_ms) &&
@@ -396,6 +415,8 @@ static size_t json_escape(char *out, size_t room, const unsigned char *in, size_
     return n;
 }
 
+#include "telemetry_diagnostics.inc"
+
 static void describe(char *state, size_t state_size, char *detail, size_t detail_size)
 {
     const uint64_t frames = pokopia_telemetry_frames;
@@ -415,15 +436,20 @@ static void describe(char *state, size_t state_size, char *detail, size_t detail
 static size_t build_report(char *out, size_t room, const char *state, const char *detail,
                            const unsigned char *log, size_t log_size)
 {
+    const char *fields = "";
+    char snapshot[1792];
+    bool terminal = !strcmp(state, "closed") || !strcmp(state, "crashed");
+    title_fields(snapshot, sizeof snapshot, terminal ? NULL : &diag);
+    fields = snapshot;
     char escaped_detail[300];
     const size_t d = json_escape(escaped_detail, sizeof escaped_detail - 1, (const unsigned char *)detail, strlen(detail));
     escaped_detail[d] = '\0';
     int n = snprintf(out, room,
                      "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"%s\",\"version\":\"%s\","
                      "\"platform\":\"PS5\",\"firmware\":\"%s\",\"hardware\":\"%s\","
-                     "\"state\":\"%s\",\"detail\":\"%s\",\"uptime\":%ld,\"log\":\"",
+                     "\"state\":\"%s\",\"detail\":\"%s\",\"uptime\":%ld%s,\"log\":\"",
                      install_id, session_id, POKOPIA_PORT_VERSION, firmware, hardware, state, escaped_detail,
-                     (long)(time(NULL) - started));
+                     (long)(time(NULL) - started), fields);
     if (n < 0 || (size_t)n >= room)
         return 0;
     size_t size = (size_t)n + json_escape(out + n, room - (size_t)n - 3, log, log_size);
@@ -431,47 +457,26 @@ static size_t build_report(char *out, size_t room, const char *state, const char
     return size + 2;
 }
 
+static bool report_failed; /* the last report did not arrive */
+
 static void report(void)
 {
     static unsigned char log[LOG_CHUNK];
-    static char json[LOG_CHUNK * 6 + 2048];
-    static bool stop_tail_sent;
-    bool sending_tail = false;
-    size_t log_size = 0;
-    off_t from = log_sent;
-    if (from < LOG_SESSION_CAP) {
-        const int fd = open(log_path, O_RDONLY);
-        if (fd >= 0) {
-            const ssize_t got = pread(fd, log, sizeof log, from);
-            close(fd);
-            if (got > 0)
-                log_size = (size_t)got;
-        }
-    } else if (stop_reason && !stop_tail_sent) {
-        /* 1.4.1: a stop after the upload cap sends the end of the log once, where the stop line and the
-         * calls before it are; stops after long play otherwise reported only their reason. */
-        const int fd = open(log_path, O_RDONLY);
-        if (fd >= 0) {
-            const off_t end = lseek(fd, 0, SEEK_END);
-            if (end > from) {
-                if (end - from > (off_t)sizeof log)
-                    from = end - (off_t)sizeof log;
-                const ssize_t got = pread(fd, log, sizeof log, from);
-                if (got > 0)
-                    log_size = (size_t)got;
-            }
-            close(fd);
-        }
-        sending_tail = true;
-    }
+    static char json[LOG_CHUNK * 6 + 4096];
+    off_t through;
+    size_t routine;
+    const size_t log_size = recent_excerpt(log, sizeof log, &through, &routine);
     char state[32], detail[160];
     describe(state, sizeof state, detail, sizeof detail);
     const size_t size = build_report(json, sizeof json, state, detail, log, log_size);
     char answer[1024];
-    if (size && http_post("/api/v1/ingest", "application/json", json, size, 8000, answer, sizeof answer)) {
-        log_sent = from + (off_t)log_size;
-        if (sending_tail)
-            stop_tail_sent = true;
+    report_failed = !size || !http_post("/api/v1/ingest", "application/json", json, size, 8000, answer, sizeof answer);
+    if (!report_failed) {
+        log_sent = through;
+        routine_bytes += routine;
+        diag.alerts[0] = 0;
+        diag.alert_size = diag.suppressed = 0;
+        diag.dirty = false;
         const char *interval = strstr(answer, "\"interval\":");
         const char *shots = strstr(answer, "\"shot_interval\":");
         if (interval) {
@@ -737,7 +742,7 @@ static void send_screenshot(void)
  * and "save_message". The player is asked once per request (the answer is kept in SAVE_REQUEST_FILE, so a later
  * run neither asks again nor, after a no, sends anything). On yes, this thread sends <save root>/account as a tar,
  * zlib-compressed, in parts of at most SAVE_PART bytes; a run that could not finish sends it again next time. */
-#define SAVE_REQUEST_FILE "/data/pokopia/save-request.txt"
+#define SAVE_REQUEST_FILE GAME_DATA_DIR "/save-request.txt"
 enum { SAVE_PART = 1000 * 1000, SAVE_MAX = 48 << 20 };
 volatile long pokopia_save_request;
 char pokopia_save_message[208];
@@ -1002,28 +1007,100 @@ static void save_requests_step(void)
     }
 }
 
+#define PENDING_REPORT GAME_DATA_DIR "/crash-report.pending"
+enum { FINAL_CAPACITY = FINAL_TAIL * 6 + 4096 };
+
+/* A failed upload keeps one bounded report for the next opted-in start.
+ * Never replay a different installation's report or a non-crash payload. */
+static void retry_crash_report(void)
+{
+    int fd = open(PENDING_REPORT, O_RDONLY);
+    if (fd < 0) return;
+    static char saved[FINAL_CAPACITY + 1];
+    off_t length = lseek(fd, 0, SEEK_END);
+    bool valid = length > 0 && length <= FINAL_CAPACITY && pread(fd, saved, (size_t)length, 0) == length;
+    close(fd);
+    char prefix[160];
+    int n = snprintf(prefix, sizeof prefix, "{\"project\":\"" PROJECT "\",\"install\":\"%s\",\"session\":\"", install_id);
+    if (valid) {
+        saved[length] = 0;
+        valid = n > 0 && n < (int)sizeof prefix && length > n && !memcmp(saved, prefix, (size_t)n) &&
+                strstr(saved, "\"state\":\"crashed\"") && saved[length-1] == '}' && strlen(saved) == (size_t)length;
+    }
+    if (!valid || http_post("/api/v1/ingest", "application/json", saved, (size_t)length, 3000, NULL, 0))
+        unlink(PENDING_REPORT);
+}
+
+static void queue_crash_report(const char *body, size_t size)
+{
+    if (!atomic_load(&opt_in)) return;
+    int fd = open(PENDING_REPORT, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return;
+    size_t done = 0;
+    while (done < size) {
+        ssize_t n = write(fd, body + done, size - done);
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    if (done == size) fsync(fd);
+    close(fd);
+    if (done != size) unlink(PENDING_REPORT);
+}
+
 static void *telemetry_main(void *unused)
 {
     describe_console();
     (void)unused;
-    load_install_id();
+    bool sent_gpu = false, replay_checked = false;
+    time_t next_read = 0;
+    uint64_t last_observed = 0;
     load_server();
     time_t last_resolve = 0, first_frame = 0, last_shot = 0, last_report = 0, last_poll = 0, next_update = 0;
     uint64_t last_live_ms = 0;
     for (;;) {
         const time_t now = time(NULL);
+        const uint64_t ms = now_ms();
+        if (now >= next_read || atomic_load(&opted_out)) {
+            bool allowed = reporting_enabled() && atomic_load(&opt_in);
+            bool reset = atomic_exchange(&opted_out, false);
+            if (reset || reporting != allowed) {
+                clear_diagnostics();
+                if (!allowed) {
+                    unlink(PENDING_REPORT);
+                    live_until = 0;
+                }
+                last_report = 0;
+            }
+            reporting = allowed;
+            next_read = now + 1;
+        }
+        if (reporting && (ms - last_observed >= 500 || (stop_reason && !stop_sent))) {
+            observe_diagnostics(ms);
+            last_observed = ms;
+        }
+        if (!sent_gpu && atomic_load(&gpu_known)) {
+            describe_console();
+            sent_gpu = true;
+        }
+        /* A new problem is reported at once, but a server that does not answer is not asked again and again. */
+        const bool urgent = diag.dirty && ms - last_priority >= (report_failed || !server_ip ? 30000u : 2000u);
         const bool live = live_until > now && !stop_reason;
         const unsigned every = live && report_every > LIVE_REPORT_SECONDS ? LIVE_REPORT_SECONDS : report_every;
-        if (!last_report || now - last_report >= (time_t)every) {
+        if (urgent || !last_report || now - last_report >= (time_t)every) {
             last_report = now;
-            reporting = reporting_enabled();
             if (reporting) {
-                if (!server_ip && now - last_resolve >= 60) {
+                last_priority = ms;
+                if (!server_ip && now - last_resolve >= 10) {
                     last_resolve = now;
                     resolve();
                 }
-                if (server_ip)
+                if (server_ip) {
                     report();
+                    if (!replay_checked) {
+                        retry_crash_report();
+                        replay_checked = true;
+                    }
+                }
             }
         }
         if (!reporting) {
@@ -1060,7 +1137,7 @@ static void *telemetry_main(void *unused)
                 send_live_frame();
             }
         }
-        wait_ms(live ? 10 : 1000);
+        wait_ms(live ? 10 : 500);
     }
     return NULL;
 }
@@ -1069,6 +1146,23 @@ void pokopia_telemetry_set_log(const char *path)
 {
     snprintf(log_path, sizeof log_path, "%s", path ? path : "");
     started = time(NULL);
+    /* No DNS or HTTP here: this is the thread that starts the game. */
+    reporting = reporting_enabled();
+    atomic_store(&opt_in, reporting != 0);
+    if (!reporting) {
+        unlink(PENDING_REPORT);
+        atomic_store(&opted_out, true);
+    }
+    random_hex(session_id);
+    load_install_id();
+#if PORT_REPORT_AT_BOOT
+    atomic_store(&ready_to_report, true);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, telemetry_main, NULL) == 0)
+        pthread_detach(thread);
+    else
+        atomic_store(&ready_to_report, false);
+#endif
 }
 
 enum { START_AFTER_FRAMES_SECONDS = 30 };
@@ -1078,6 +1172,8 @@ void pokopia_telemetry_frame(void)
     static time_t first_frame;
     static int thread_started;
     ++pokopia_telemetry_frames;
+    if (atomic_load(&ready_to_report))
+        return;
     if (thread_started)
         return;
     const time_t now = time(NULL);
@@ -1086,7 +1182,6 @@ void pokopia_telemetry_frame(void)
     if (now - first_frame < START_AFTER_FRAMES_SECONDS)
         return;
     thread_started = 1;
-    random_hex(session_id);
     pthread_t thread;
     if (pthread_create(&thread, NULL, telemetry_main, NULL) == 0)
         pthread_detach(thread);
@@ -1097,29 +1192,36 @@ void pokopia_telemetry_stopped(const char *reason)
     stop_reason = reason ? reason : "stopped";
 }
 
-void pokopia_telemetry_final(int closing)
+void pokopia_telemetry_final(int closing, int signal_number)
 {
     static unsigned char tail[FINAL_TAIL];
-    static char json[FINAL_TAIL * 6 + 2048];
-    if (!reporting || !server_ip || !install_id[0] || !session_id[0])
+    static char json[FINAL_CAPACITY];
+    if (!reporting || !atomic_load(&opt_in) || atomic_load(&opted_out) || !install_id[0] || !session_id[0])
         return;
-    size_t tail_size = 0;
-    if (!closing) {
-        const int fd = open(log_path, O_RDONLY);
-        if (fd >= 0) {
-            /* 1.3.2: the end of the log, where the stop line is. Reading on from the last uploaded byte gave text
-             * from near the upload cap after a long session, so stops after hours of play lost their command. */
-            off_t from = log_sent;
-            const off_t end = lseek(fd, 0, SEEK_END);
-            if (end > from + (off_t)sizeof tail)
-                from = end - (off_t)sizeof tail;
-            const ssize_t got = pread(fd, tail, sizeof tail, from);
-            close(fd);
-            if (got > 0)
-                tail_size = (size_t)got;
+    /* A fatal signal can interrupt the uploader itself. Use separate fixed
+     * buffers and always take the actual end, irrespective of the routine cap. */
+    size_t n = 0;
+    const int fd = open(log_path, O_RDONLY);
+    if (fd >= 0) {
+        off_t end = lseek(fd, 0, SEEK_END);
+        off_t start = (off_t)atomic_load(&allowed_from);
+        if (closing && log_sent > start) start = log_sent;
+        if (end - start > FINAL_TAIL) start = end - FINAL_TAIL;
+        if (end > start) {
+            ssize_t got = pread(fd, tail, (size_t)(end-start), start);
+            if (got > 0) n = clean_lines(tail, (size_t)got, partial_line(fd, start));
         }
+        close(fd);
     }
-    const size_t size = build_report(json, sizeof json, closing ? "closed" : "crashed", "", tail, tail_size);
-    if (size)
-        http_post("/api/v1/ingest", "application/json", json, size, 1500, NULL, 0);
+    char detail[96] = "";
+    if (!closing) snprintf(detail, sizeof detail, "Fatal signal %d", signal_number);
+    size_t length = build_report(json, sizeof json, closing ? "closed" : "crashed", detail, tail, n);
+    if (!length) return;
+    if (!closing)
+        queue_crash_report(json, length);
+    if (server_ip) {
+        bool delivered = http_post("/api/v1/ingest", "application/json", json, length, 1500, NULL, 0);
+        if (!closing && delivered)
+            unlink(PENDING_REPORT);
+    }
 }

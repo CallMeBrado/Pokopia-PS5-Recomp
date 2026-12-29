@@ -23,6 +23,11 @@ Regularly while the game runs, once a minute by default (the server can set anyw
   The log records what the port does: loading steps, settings, graphics and errors. It does not
   contain your PSN name, account details or network information.
 
+Diagnostics (from the next update): with each report, how often this run was slow (under 75% of the frame
+limit for five seconds, or of 60 when uncapped), stopped drawing for ten seconds, missed a shader or logged a warning or
+an error, and the latest of these. A new problem is reported within seconds instead of at the next minute.
+Lines of the log with addresses, passwords or typed text are left out before sending.
+
 While you play, a small screenshot of the game (at most 480 × 360 pixels), every five minutes by
 default (the server can set every 15 seconds to every hour, or none). It
 is copied silently from a frame already on its way to the screen: nothing appears on screen and
@@ -34,7 +39,9 @@ reports page, and only then, the game sends a low-quality picture of the game (a
 the server every five seconds with a tiny request. These live pictures are kept in the server's
 memory only and never saved. The game stops 20 seconds after the maintainer stops watching.
 
-If the game crashes or you close it, one last report says so, with the end of the log.
+If the game crashes or you close it, one last report says so, with the end of the log. From the next
+update, a crash report that could not be sent is kept in `/data/pokopia/crash-report.pending` and sent
+at the next start. Turning the reports off deletes it.
 
 Updates and notices (from 1.2.7): every 30 minutes the game asks the same server for the newest
 release, sending only the project name and the port version (no IDs). The server reads the release

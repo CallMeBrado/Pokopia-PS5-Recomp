@@ -305,6 +305,9 @@ static atomic_flag port_settings_loaded = ATOMIC_FLAG_INIT;
 static void apply_port_settings(const PokopiaSettings *values)
 {
     const bool glyphs = values->prompts != pokopia_settings.prompts || values->confirm != pokopia_settings.confirm;
+#if defined(__PROSPERO__)
+    port_report_consent(values->anonymous_logs);
+#endif
     pokopia_settings = *values;
     hzn_hid_ps4_swap_ab = values->confirm == POKOPIA_CONFIRM_CROSS;
     hzn_hid_ps4_rumble_level = values->rumble;
@@ -322,6 +325,9 @@ static void port_settings_once(void)
         return;
     PokopiaSettings loaded;
     pokopia_settings_load(&loaded, PORT_SETTINGS_PATH);
+#if defined(__PROSPERO__)
+    port_report_consent(loaded.anonymous_logs);
+#endif
     pokopia_settings = loaded;
     hzn_hid_ps4_swap_ab = loaded.confirm == POKOPIA_CONFIRM_CROSS;
     hzn_hid_ps4_rumble_level = loaded.rumble;
@@ -5367,6 +5373,16 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32])
     last_present.extent = frame.extent;
     last_present.crop = frame.crop;
     last_present.presented_ns = stat_now_ns();
+    /* The frame rate this frame should come at, for the report. Loading, the port's own menus and prompts are not
+     * judged. Uncapped, 60 is good enough. */
+    const unsigned display = pokopia_present_refresh_mhz >= 100000 ? 120u : 60u;
+    unsigned goal = active_frame_cap() ? active_frame_cap() : 60u;
+    if (goal > display)
+        goal = display;
+    if (pokopia_frame_loading || live_output.splash_buffer || live_output.menu_visible || live_output.prompt_visible ||
+        atomic_load_explicit(&osk_active, memory_order_relaxed))
+        goal = 0;
+    port_report_present(goal);
 #endif
     /* R61: the R60 loading-screen frame cap is off; it slept 80 s per load
      * without shortening it (loading ended at 364 s either way). */
@@ -6038,6 +6054,9 @@ static void save_missing_shader(const NvnFrontShaderData *shader, const char *ha
 {
     static char saved[256][17];
     static unsigned saved_count;
+#if defined(__PROSPERO__)
+    port_report_missing(hash, (unsigned)shader->parsed.stage);
+#endif
     for (unsigned i = 0; i < saved_count; ++i)
         if (!strcmp(saved[i], hash))
             return;
@@ -8835,7 +8854,7 @@ static void fatal_signal(int signal, siginfo_t *info, void *context)
         }
     }
 #if defined(__PROSPERO__)
-    pokopia_telemetry_final(close_request); /* one last anonymous report, if they are on */
+    pokopia_telemetry_final(close_request, signal); /* one last anonymous report, if they are on */
 #endif
     _Exit(close_request ? 0 : 128 + signal);
 }

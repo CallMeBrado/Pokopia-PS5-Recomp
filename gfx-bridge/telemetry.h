@@ -11,13 +11,17 @@
 extern "C" {
 #endif
 
-/* Remember this run's log file (toolchain/main.c). Starts nothing: start-up stays as it was
- * before the reports existed (no extra thread while the game boots and builds its shaders). */
+/* Remember this run's log file (toolchain/main.c), and start the reporting thread: PORT_REPORT_AT_BOOT in telemetry.c. */
 void pokopia_telemetry_set_log(const char *log_path);
 
-/* Called by the present loop for every frame shown; the reporting thread starts once frames
- * have been shown for 30 seconds, well after the game's start-up burst of thread creation. */
+/* Called by the present loop for every frame shown. Starts the reporting thread after 30 seconds of frames if it is
+ * not running yet. */
 void pokopia_telemetry_frame(void);
+
+/* Diagnostics (telemetry_diagnostics.h). None of these do any I/O or wait. */
+void port_report_consent(int enabled);        /* "Send anonymous logs" as it is now */
+void port_report_present(unsigned target);    /* a game frame was shown; the frame rate expected of it, 0 not to judge it */
+void port_report_missing(const char *hash, unsigned stage); /* a shader the shader pack does not have */
 
 /* Frames shown so far and the last one-second FPS sample (set by the present loop). */
 extern volatile uint64_t pokopia_telemetry_frames;
@@ -59,7 +63,7 @@ void pokopia_telemetry_stopped(const char *reason);
 /* From the fatal signal handler, just before the process ends: one last report, with the end
  * of the log, if reporting is on. Uses no locks or allocation. closing: the player closed the
  * game (SIGTERM) rather than a crash. */
-void pokopia_telemetry_final(int closing);
+void pokopia_telemetry_final(int closing, int signal_number);
 
 #ifdef __cplusplus
 }
