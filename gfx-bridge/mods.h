@@ -29,10 +29,8 @@ int pokopia_mods_point(uint64_t address);
 /* At a stop the game reaches (nx_site_midhook / nx_hook_entry, the 3.0.0 address): 1 when a mod handled it and the game
  * function must return now. */
 int pokopia_mods_hook(Ctx *context, uint64_t address);
-/* The registers of the game thread that is in the runtime now (dispatch_graphics), for guest calls from events. */
-void pokopia_mods_note_thread(Ctx *context);
-/* Once a game frame, at its present, on the game's thread. */
-void pokopia_mods_frame(void);
+/* Once a game frame, right after its present, on the game thread that made it; context is that thread's registers. */
+void pokopia_mods_frame(Ctx *context);
 /* The player's input on its way to the game: kept for pad_read, then the mods' blocks and added input applied. */
 void pokopia_mods_pad(HznHidPad *pad);
 

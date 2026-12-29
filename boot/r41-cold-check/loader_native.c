@@ -39,6 +39,7 @@
 #endif
 #ifdef POKOPIA_BOOT_PROBE
 #include "../../boot/boot.h"
+#include "../../boot/direct_calls.h"
 #include "../../boot/host.h"
 #include "../../horizon/sm.h"
 #include "../../horizon/lm.h"
@@ -4988,14 +4989,14 @@ static NvnFrontReplyKind present_nvn_frame_execute(const uint64_t x[32]);
  * replay worker, so the game starts its next frame meanwhile (it waited ~30 ms
  * a frame for the worker here). Images stay acquired until then; acquiring
  * waits for the worker only when none is free. */
-/* 1.5.0: the game presented on this thread: the mods' FrameStart runs at its next graphics call (dispatch_graphics),
- * on the game's own thread and before any lock, so the mods' calls into the game are safe there. */
-static _Thread_local bool mods_frame_due;
+/* A present leaves work for when the runtime's locks are released (finish_present). This names the game thread it is
+ * for, by its registers. dispatch_graphics looks here after every graphics call, so it is a plain word: reading a
+ * thread-local variable is a library call on the PS5. */
+static _Atomic(const uint64_t *) present_to_finish;
 
 static NvnFrontReplyKind present_nvn_frame(const uint64_t x[32])
 {
-    if (pokopia_mods_active)
-        mods_frame_due = true;
+    atomic_store_explicit(&present_to_finish, x, memory_order_relaxed);
 #if defined(__PROSPERO__)
     frame_trace("present-call", 0, x[2], 0);
     delay_frame_mark();
@@ -6179,6 +6180,28 @@ static uint32_t movie_event_handle(uint64_t key) { return hzn_events_copy_read(e
 static void movie_event_set(uint64_t key, bool signaled) { hzn_events_set_signaled(events, key, signaled); }
 #endif
 
+#ifndef _WIN32
+/* On the game thread that presented, at the end of that call, without the runtime's locks. */
+static void finish_present(Ctx *context)
+{
+    /* R60: a paced present sleeps here, so the loading threads get that time instead. */
+    if (present_pace_until) {
+        const GuestBoundary *scope = pokopia_host_thread();
+        const uint64_t now = stat_now_ns();
+        if ((!scope || !scope->kernel_locked) && present_pace_until > now) {
+            const uint64_t wait = present_pace_until - now;
+            const struct timespec pause = { .tv_sec = (time_t)(wait / UINT64_C(1000000000)),
+                                            .tv_nsec = (long)(wait % UINT64_C(1000000000)) };
+            nanosleep(&pause, NULL);
+            STAT_ADD(stat_paced_ns, wait);
+        }
+        present_pace_until = 0;
+    }
+    /* 1.5.0: the mods' FrameStart: their calls into the game are safe here. */
+    pokopia_mods_frame(context);
+}
+#endif
+
 static bool dispatch_graphics_inner(Ctx *context, uint64_t address);
 static bool dispatch_graphics(Ctx *context, uint64_t address)
 {
@@ -6187,16 +6210,11 @@ static bool dispatch_graphics(Ctx *context, uint64_t address)
     if (movie_adapter_may_own(sdk_base, address) && movie_adapter_dispatch(context, address, context->x))
         return true;
 #endif
-    pokopia_mods_note_thread(context); /* 1.5.0: mods' guest calls from the frame event run on this thread */
-    if (mods_frame_due) {
-        mods_frame_due = false;
-        pokopia_mods_frame();
-    }
 #ifndef _WIN32
-    /* R94: every guest indirect call (the game's virtual calls on all its
-     * threads) comes here first. Rule out non-graphics targets before the
-     * timing and per-thread bookkeeping below (emulated TLS reads, a TSC
-     * read, two atomic stores per call). */
+    /* R94: every guest indirect call comes here first, but for the game's
+     * own virtual functions (direct_calls.h). Rule out non-graphics targets
+     * before the timing and per-thread bookkeeping below (emulated TLS reads,
+     * a TSC read, two atomic stores per call). */
     if (nvn && address != POKOPIA_NV_INITIALIZE && address != POKOPIA_NV_INITIALIZE_DEFAULT &&
         address != POKOPIA_NV_INITIALIZE_DEVTOOLS && !vi_adapter_may_own(&vi, address) &&
         !nvn_front_may_own(nvn, address))
@@ -6247,19 +6265,9 @@ static bool dispatch_graphics(Ctx *context, uint64_t address)
     }
     if (timing)
         stat_call_name = outer_name;
-    /* R60: a paced loading-screen present sleeps here, after the global lock
-     * is released, so the loading threads get that time instead. */
-    if (present_pace_until) {
-        const GuestBoundary *scope = pokopia_host_thread();
-        const uint64_t now = stat_now_ns();
-        if ((!scope || !scope->kernel_locked) && present_pace_until > now) {
-            const uint64_t wait = present_pace_until - now;
-            const struct timespec pause = { .tv_sec = (time_t)(wait / UINT64_C(1000000000)),
-                                            .tv_nsec = (long)(wait % UINT64_C(1000000000)) };
-            nanosleep(&pause, NULL);
-            STAT_ADD(stat_paced_ns, wait);
-        }
-        present_pace_until = 0;
+    if (atomic_load_explicit(&present_to_finish, memory_order_relaxed) == context->x) {
+        atomic_store_explicit(&present_to_finish, NULL, memory_order_relaxed);
+        finish_present(context);
     }
     return handled;
 #else
@@ -8254,7 +8262,12 @@ static void guest_svc_inner(Ctx *context, uint32_t number)
 #endif
 }
 
-void call_indirect(Ctx *context, uint64_t address)
+#if defined(__PROSPERO__) && defined(POKOPIA_BOOT_GAME)
+#define POKOPIA_DIRECT_CALLS
+static DirectCalls direct_calls;
+#endif
+
+static __attribute__((noinline)) void call_checked(Ctx *context, uint64_t address)
 {
 #ifdef POKOPIA_BOOT_PROBE
 #ifdef POKOPIA_GFX
@@ -8267,8 +8280,14 @@ void call_indirect(Ctx *context, uint64_t address)
         fflush(probe_log);
     }
 #endif
-    if (pokopia_boot_dispatch(context, address))
+    const PokopiaBootEntry entry = pokopia_boot_lookup(address);
+    if (entry) {
+#ifdef POKOPIA_DIRECT_CALLS
+        direct_calls_add(&direct_calls, address, (uintptr_t)entry);
+#endif
+        entry(context);
         return;
+    }
 #endif
     for (size_t i = 0; i < pokopia_game->rtld_function_count; ++i) {
         if (pokopia_game->rtld_functions[i].address == address) {
@@ -8277,6 +8296,18 @@ void call_indirect(Ctx *context, uint64_t address)
         }
     }
     stop("unimplemented guest call", address);
+}
+
+void call_indirect(Ctx *context, uint64_t address)
+{
+#ifdef POKOPIA_DIRECT_CALLS
+    const PokopiaBootEntry known = (PokopiaBootEntry)direct_calls_find(&direct_calls, address);
+    if (known) {
+        known(context);
+        return;
+    }
+#endif
+    call_checked(context, address);
 }
 
 #if defined(POKOPIA_BOOT_PROBE) && defined(POKOPIA_GFX)
@@ -8923,6 +8954,10 @@ int pokopia_guest_probe(FILE *log)
         mapped_bytes += modules[i].memory_size;
     if (!pokopia_boot_init(probe_log, mapped_bytes))
         return 1;
+#ifdef POKOPIA_DIRECT_CALLS
+    const NxModule *const game_main = pokopia_game->module_main;
+    direct_calls_init(&direct_calls, game_main->base, game_main->text_end, (uintptr_t)game_main->fns[0].fn);
+#endif
     memset(service_sessions, 0, sizeof service_sessions);
     if (!hzn_sm_init(&service_manager, guest_pid, POKOPIA_BOOT_THREAD_HANDLE + 1,
                      POKOPIA_BOOT_WORKER_HANDLE))

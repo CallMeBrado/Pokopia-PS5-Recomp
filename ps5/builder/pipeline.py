@@ -479,9 +479,12 @@ class Builder:
                           "ps5/build/prepare-packed-floats.py", "ps5/build/neon_packed.h", "ps5/build/game_unit.h",
                           "ps5/build/game_units.py")
             runtime_inputs = {
+                "boot/direct_calls.h": ("loader_native",),
                 "boot/r41-cold-check/loader_native.c": ("loader_native",),
                 "gfx-bridge/debug_overlay_pixels.h": ("loader_native", "live_present"),
                 "gfx-bridge/live_draw_generic.inc": ("live_draw",),
+                "gfx-bridge/mods.c": ("mods",),
+                "gfx-bridge/mods.h": ("loader_native", "mods"),
                 "gfx-bridge/orbis_memory.c": ("orbis_memory",),
                 "gfx-bridge/orbis_memory.h": ("loader_native", "orbis_memory"),
                 "horizon/thread.c": ("thread",),

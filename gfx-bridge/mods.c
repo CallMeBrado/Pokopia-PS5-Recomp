@@ -116,7 +116,7 @@ typedef struct {
     uint64_t pc;
 } Stop;
 
-static _Thread_local Ctx *thread_context; /* the game thread in the runtime now (pokopia_mods_note_thread) */
+static _Thread_local Ctx *thread_context; /* the game thread this thread's mod code runs on, for call_guest */
 static _Thread_local uint64_t skip_site;   /* call_original: this stop once */
 
 void pokopia_mods_trace(const char *format, ...);
@@ -1320,30 +1320,30 @@ void pokopia_mods_start(const char *game_version, const char *build_id)
 
 int pokopia_mods_hook(Ctx *context, uint64_t address)
 {
-    if (!pokopia_mods_active)
+    if (!pokopia_mods_active || !active_bits || address < point_low || address > point_high ||
+        !bit_at(active_bits, address))
         return 0;
     if (skip_site == address) { /* call_original runs the game's own function this once */
         skip_site = 0;
         return 0;
     }
-    if (!active_bits || address < point_low || address > point_high || !bit_at(active_bits, address))
-        return 0;
     Stop stop = {context, address};
-    return mt_hook_dispatch(loader, address, &stop) == MT_HANDLED;
+    Ctx *const outer = thread_context;
+    thread_context = context;
+    const bool handled = mt_hook_dispatch(loader, address, &stop) == MT_HANDLED;
+    thread_context = outer;
+    return handled;
 }
 
-void pokopia_mods_note_thread(Ctx *context)
+void pokopia_mods_frame(Ctx *context)
 {
-    if (pokopia_mods_active)
-        thread_context = context;
-}
-
-void pokopia_mods_frame(void)
-{
-    if (pokopia_mods_active) {
-        apply_changes();
-        mt_loader_frame(loader);
-    }
+    if (!pokopia_mods_active)
+        return;
+    Ctx *const outer = thread_context;
+    thread_context = context;
+    apply_changes();
+    mt_loader_frame(loader);
+    thread_context = outer;
 }
 
 unsigned pokopia_mods_running(void) { return running_count; }
@@ -1354,8 +1354,7 @@ volatile bool pokopia_mods_ui_hidden;
 void pokopia_mods_start(const char *game_version, const char *build_id) { (void)game_version; (void)build_id; }
 int pokopia_mods_hook(Ctx *context, uint64_t address) { (void)context; (void)address; return 0; }
 int pokopia_mods_point(uint64_t address) { (void)address; return 0; }
-void pokopia_mods_note_thread(Ctx *context) { (void)context; }
-void pokopia_mods_frame(void) {}
+void pokopia_mods_frame(Ctx *context) { (void)context; }
 void pokopia_mods_pad(HznHidPad *pad) { (void)pad; }
 unsigned pokopia_mods_running(void) { return 0; }
 const char *pokopia_mods_gameplay(unsigned i) { (void)i; return NULL; }

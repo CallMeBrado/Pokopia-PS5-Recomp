@@ -1,4 +1,5 @@
 boot/boot.h
+boot/direct_calls.h
 boot/host.c
 boot/host.h
 boot/r41-cold-check/boot_budget.c
