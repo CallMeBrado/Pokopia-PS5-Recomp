@@ -10,9 +10,15 @@ The native zlib adapter is enabled only for the verified generated main unit.
 The optional object path lets incremental builds invalidate that unit when the
 adapter or the generated input changes.
 
-Game 3.0.0 (--game 300): main is lifted by Recompia's lifter, so the same two
+The search for an object the player has placed (0x710024a1c0) walks a list of 768
+places and asks each "in use?" before it compares the ID: a virtual call a place,
+over 200,000 a frame in a world with many objects, on the one thread that the whole
+frame waits for. Both kinds of place answer with "my ID is not 0" and nothing else,
+so one line in front of the question passes over the places with another ID.
+
+Game 3.0.0 (--game 300): main is lifted by Recompia's lifter, so the same
 patches find their places by the 3.0.0 addresses (limiter 0x7100958880, return
-0x7100958b30; inflater 0x71014ab600) in whichever unit holds them.
+0x7100958b30; inflater 0x71014ab600; search 0x71002671e0) in whichever unit holds them.
 """
 import hashlib
 import os
@@ -29,6 +35,14 @@ GAMES = {
     "300": dict(unit=None, ret="0x7100958b30ULL", inflate_unit=None,
                 inflate_sha="46c49b1a81e91ad0cdcf0b7f61d172359a22e8ff569feff2abf865e2c0146079",
                 hook_after=b"void f_71014ab600(Ctx *__restrict c) {", define=b"#define POKOPIA_GAME_300 1"),
+}
+# The search: its fingerprint, the loop's start, where it ends without a hit, and what holds the place, the wanted ID and
+# the number of places left.
+SEARCHES = {
+    "201": dict(function="f_710024a1c0", sha="22a90d77093b8411ae0f3eda66556ee1923c1fd22ff74d49ab9e202f369c0a8b",
+                loop="L_710024a1f4", missing="L_710024a228", place="c->x[19]", wanted="c->x[20]", left="c->x[21]"),
+    "300": dict(function="f_71002671e0", sha="e70555fc5a3c7cbb4d6b2ac37854f2ed530f23bce20e4afe3d87ea62707f636d",
+                loop="L_7100267214", missing="L_7100267248", place="x19", wanted="x20", left="x21"),
 }
 UNIT = "c_050.cpp"
 RETURN_ADDRESS = "0x710089e1d0ULL"
@@ -124,6 +138,30 @@ def patch_inflate(lift, obj):
             replace_if_changed(stamp, digest)
 
 
+def patch_search(lift, search):
+    head = f"void {search['function']}(Ctx *__restrict c) {{".encode()
+    loop = search["loop"].encode() + b":"
+    line = ("%(loop)s: while (rd64(%(place)s + 192ULL) != %(wanted)s) { %(place)s += 208ULL; "
+            "if (--%(left)s == 0) goto %(missing)s; } /* the port: other IDs, without asking */" % search).encode()
+    for path in sorted(lift.glob("c_*.cpp")):
+        data = path.read_bytes()
+        start = data.find(head)
+        if start >= 0:
+            break
+    else:
+        print("patch-lift: no unit holds the search for placed objects")
+        return
+    newline = b"\r\n" if b"\r\n" in data else b"\n"
+    end = data.index(newline + b"}" + newline, start) + len(newline) * 2 + 1
+    # Without our line, before checking the original fingerprint.
+    text = data[start:end].replace(b"\r\n", b"\n").replace(line + b"\n ", loop)
+    if hashlib.sha256(text).hexdigest() != search["sha"] or text.count(loop) != 1:
+        print(f"patch-lift: {path.name} keeps its own search for placed objects")
+        return
+    text = text.replace(loop, line + b"\n ")
+    replace_if_changed(path, data[:start] + text.replace(b"\n", newline) + data[end:])
+
+
 def main():
     global UNIT, RETURN_ADDRESS, INFLATE_UNIT, INFLATE_SHA256, HOOK_AFTER, DEFINE
     args = sys.argv[1:]
@@ -136,6 +174,7 @@ def main():
     UNIT = g["unit"] or find_unit(lift, RETURN_ADDRESS.encode()).name
     INFLATE_UNIT = g["inflate_unit"] or find_unit(lift, HOOK_AFTER).name
     patch_frame(lift / UNIT)
+    patch_search(lift, SEARCHES[game])
     obj = pathlib.Path(args[1]) if len(args) > 1 else None
     if obj is not None and obj.name == "{inflate}.o":
         obj = obj.with_name(pathlib.Path(INFLATE_UNIT).stem + ".o")
