@@ -24,7 +24,9 @@
 !/third_party/libvpx/libvpx.ps5.a
 !.gitignore
 
-# Screenshots used by the README
+# Pictures used by the README
+!/docs/images/*.jpg
+!/docs/images/*.png
 !/docs/screenshots/title-screen.webp
 !/docs/screenshots/outdoor-gameplay.webp
 !/docs/screenshots/port-settings.webp
