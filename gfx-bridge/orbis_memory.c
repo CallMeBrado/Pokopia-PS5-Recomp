@@ -39,6 +39,80 @@ extern int32_t orbis_direct_available(off_t start, off_t end, size_t alignment,
 extern int32_t orbis_flexible_available(size_t *size)
     __asm__("sceKernelAvailableFlexibleMemorySize");
 
+#if defined(__PROSPERO__)
+#include <ps5platform/heap.h>
+#include <stdatomic.h>
+
+/* The C heap grows in blocks out of the direct memory the graphics also use. Once no free block is large enough, malloc
+ * fails everywhere, and the graphics driver crashes on it while it compiles a pipeline. These pieces are allocated but
+ * never mapped; a heap that cannot grow gives one back to the system and tries again. */
+enum { RESERVE_PIECES = 4 };
+#define RESERVE_BYTES ((size_t)32 << 20)
+static _Atomic int64_t reserve_piece[RESERVE_PIECES]; /* physical offset + 1, 0 when spent */
+static atomic_uint reserve_spent;
+
+size_t pokopia_orbis_largest_free(void)
+{
+    off_t offset = 0;
+    size_t bytes = 0;
+    return orbis_direct_available(0, (off_t)sceKernelGetDirectMemorySize(), HZN_HEAP_GRANULE, &offset, &bytes) ? 0 : bytes;
+}
+
+bool pokopia_orbis_reserve_spend(void)
+{
+    for (size_t i = 0; i < RESERVE_PIECES; ++i) {
+        const int64_t piece = atomic_exchange(&reserve_piece[i], 0);
+        if (piece && !sceKernelReleaseDirectMemory((off_t)(piece - 1), RESERVE_BYTES)) {
+            atomic_fetch_add(&reserve_spent, 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* One caller at a time. Leaves as much free as it takes, so a waiting malloc is not robbed of what was just freed. */
+unsigned pokopia_orbis_reserve_fill(void)
+{
+    unsigned held = 0;
+    for (size_t i = 0; i < RESERVE_PIECES; ++i) {
+        if (!atomic_load(&reserve_piece[i])) {
+            const off_t total = (off_t)sceKernelGetDirectMemorySize();
+            off_t offset = 0, physical = 0;
+            size_t bytes = 0;
+            if (orbis_direct_available(0, total, HZN_HEAP_GRANULE, &offset, &bytes) || bytes < RESERVE_BYTES * 2 ||
+                /* from the end of the free block, which stays in one part */
+                sceKernelAllocateDirectMemory(offset + (off_t)((bytes - RESERVE_BYTES) & ~(size_t)(HZN_HEAP_GRANULE - 1)),
+                    total, RESERVE_BYTES, HZN_HEAP_GRANULE, ORBIS_KERNEL_WB_ONION, &physical))
+                continue;
+            atomic_store(&reserve_piece[i], (int64_t)physical + 1);
+        }
+        ++held;
+    }
+    return held;
+}
+
+/* Every malloc of the title and of the graphics driver ends in the SDK's title heap (ps5platform/heap.h), and that heap
+ * gets its memory here and nowhere else (linked with --wrap). It returns MAP_FAILED when there is none. */
+void *__real_ps5p_heap_map(size_t bytes);
+
+void *__wrap_ps5p_heap_map(size_t bytes)
+{
+    void *result = __real_ps5p_heap_map(bytes);
+    /* A piece cannot serve more than it holds; an absurd size must not use up the reserve. */
+    while (result == (void *)-1 && bytes && bytes <= RESERVE_BYTES && pokopia_orbis_reserve_spend())
+        result = __real_ps5p_heap_map(bytes);
+    return result;
+}
+
+void pokopia_orbis_heap_brief(FILE *log)
+{
+    struct ps5_heap_stats stats;
+    ps5_heap_stats(&stats);
+    fprintf(log, " | C heap MiB=%zu peak=%zu segments=%u refused=%llu reserve used=%u", stats.mapped_bytes >> 20,
+            stats.peak_bytes >> 20, stats.segments, stats.libc_fallbacks, atomic_load(&reserve_spent));
+}
+#endif
+
 #ifdef POKOPIA_ORBIS_MEMORY_TRACE
 #include <pthread.h>
 #include <stdatomic.h>

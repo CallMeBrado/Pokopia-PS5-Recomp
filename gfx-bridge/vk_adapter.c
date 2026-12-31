@@ -9,10 +9,14 @@
 #ifndef _WIN32
 #include "telemetry.h"
 #endif
+#if defined(__PROSPERO__)
+#include "orbis_memory.h"
+#endif
 
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -54,6 +58,8 @@ struct PokopiaVkImageBlock {
     PokopiaVkImageSpan *spans;
     VkDeviceMemory memory;
     uint32_t memory_type;
+    uint32_t idle_spans;    /* release_lazy_textures: spans it may close, and when the newest was sampled */
+    uint64_t idle_epoch;
 };
 
 static bool place_image_span(PokopiaVkImageBlock *block, VkDeviceSize alignment, PokopiaVkImageSpan *span)
@@ -252,7 +258,7 @@ static VkResult open_image_once(PokopiaVkAdapter *adapter, const VkImageCreateIn
     return result;
 }
 
-static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted);
+static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted, uint64_t before, bool early);
 static bool bc_format(VkFormat format);
 
 /* 1.3.13: a player's game ran out of graphics memory after three hours (a 1080p target on an area load; the game
@@ -264,7 +270,7 @@ static VkResult open_image(PokopiaVkAdapter *adapter, const VkImageCreateInfo *i
 {
     VkResult result = open_image_once(adapter, info, output, category);
     for (unsigned attempt = 0; result == VK_ERROR_OUT_OF_DEVICE_MEMORY && attempt < 3; ++attempt) {
-        if (!release_lazy_textures(adapter, (VkDeviceSize)256 << 20))
+        if (!release_lazy_textures(adapter, (VkDeviceSize)256 << 20, pokopia_replay_job_epoch, false))
             break;
         result = open_image_once(adapter, info, output, category);
         if (adapter->log) {
@@ -273,6 +279,10 @@ static VkResult open_image(PokopiaVkAdapter *adapter, const VkImageCreateInfo *i
             fflush(adapter->log);
         }
     }
+#if defined(__PROSPERO__)
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && pokopia_orbis_reserve_spend())
+        result = open_image_once(adapter, info, output, category);
+#endif
     return result;
 }
 
@@ -334,6 +344,7 @@ static VkResult check_image_support(PokopiaVkAdapter *adapter, const VkPhysicalD
  * vk_adapter.h), and so is this list. */
 static PokopiaVkTexture *lazy_head;
 static uint64_t lazy_count, lazy_bytes, lazy_released, lazy_released_bytes, lazy_events;
+static uint64_t lazy_early, lazy_early_bytes;
 
 static void lazy_unlink(PokopiaVkTexture *texture)
 {
@@ -367,36 +378,83 @@ void pokopia_vk_texture_lazy_backed(PokopiaVkTexture *texture)
 
 void pokopia_vk_texture_memory_brief(FILE *log)
 {
-    if (log)
-        fprintf(log, "Lazy textures MiB=%.0f n=%" PRIu64 " | released when memory ran out: events=%" PRIu64
-                " textures=%" PRIu64 " MiB=%.0f\n", lazy_bytes / 1048576.0, lazy_count, lazy_events, lazy_released,
-                lazy_released_bytes / 1048576.0);
+    if (!log)
+        return;
+    fprintf(log, "Lazy textures MiB=%.0f n=%" PRIu64 " | released when memory ran out: events=%" PRIu64
+            " textures=%" PRIu64 " MiB=%.0f | released early: textures=%" PRIu64 " MiB=%.0f", lazy_bytes / 1048576.0,
+            lazy_count, lazy_events, lazy_released, lazy_released_bytes / 1048576.0, lazy_early,
+            lazy_early_bytes / 1048576.0);
+#if defined(__PROSPERO__)
+    pokopia_orbis_heap_brief(log);
+#endif
+    fputc('\n', log);
 }
 
-static int compare_used_epoch(const void *a, const void *b)
+typedef struct {
+    PokopiaVkTexture *texture;
+    const PokopiaVkImageBlock *block;
+    uint64_t epoch;
+    bool whole;     /* closing it (with the others of its block) returns memory to the system */
+} LazyVictim;
+
+static int compare_victims(const void *a, const void *b)
 {
-    const uint64_t x = (*(PokopiaVkTexture *const *)a)->used_epoch, y = (*(PokopiaVkTexture *const *)b)->used_epoch;
-    return x < y ? -1 : x > y;
+    const LazyVictim *x = a, *y = b;
+    if (x->whole != y->whole)
+        return x->whole ? -1 : 1;
+    if (x->epoch != y->epoch)
+        return x->epoch < y->epoch ? -1 : 1;
+    return (uintptr_t)x->block < (uintptr_t)y->block ? -1 : (uintptr_t)x->block > (uintptr_t)y->block;
 }
 
-/* Least recently sampled first, never one the current replay job used or one the GPU wrote. Returns how many
- * bytes of image backing it gave up (pooled spans free device memory only once their block is empty). */
-static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted)
+/* Least recently sampled first, only ones last sampled before the replay job `before` (never one the current job used)
+ * and never one the GPU wrote. A pooled span frees device memory only once its block is empty, so textures that empty
+ * whole blocks go first; an early release takes only those. Returns how many bytes of image backing it gave up. */
+static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wanted, uint64_t before, bool early)
 {
     if (!lazy_count)
         return 0;
-    PokopiaVkTexture **victims = malloc(lazy_count * sizeof *victims);
+    LazyVictim *victims = malloc(lazy_count * sizeof *victims);
     if (!victims)
         return 0;
+    if (before > pokopia_replay_job_epoch)
+        before = pokopia_replay_job_epoch;
+    for (PokopiaVkImageBlock *block = adapter->image_blocks; block; block = block->next)
+        block->idle_spans = 0, block->idle_epoch = 0;
     size_t count = 0;
-    for (PokopiaVkTexture *texture = lazy_head; texture && count < lazy_count; texture = texture->lazy_next)
-        if (!texture->host_written && texture->used_epoch < pokopia_replay_job_epoch)
-            victims[count++] = texture;
-    qsort(victims, count, sizeof *victims, compare_used_epoch);
+    for (PokopiaVkTexture *texture = lazy_head; texture && count < lazy_count; texture = texture->lazy_next) {
+        if (texture->host_written || texture->used_epoch >= before)
+            continue;
+        PokopiaVkImageBlock *block = texture->backing.span ? texture->backing.span->block : NULL;
+        if (block) {
+            ++block->idle_spans;
+            if (block->idle_epoch < texture->used_epoch)
+                block->idle_epoch = texture->used_epoch;
+        }
+        victims[count++] = (LazyVictim){texture, block, texture->used_epoch, true};
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const PokopiaVkImageBlock *block = victims[i].block;
+        if (!block)
+            continue;
+        uint32_t spans = 0;
+        for (const PokopiaVkImageSpan *span = block->spans; span; span = span->next)
+            ++spans;
+        victims[i].whole = spans == block->idle_spans;
+        if (victims[i].whole)
+            victims[i].epoch = block->idle_epoch;
+    }
+    qsort(victims, count, sizeof *victims, compare_victims);
     uint64_t released = 0;
     size_t closed = 0;
-    for (; closed < count && released < wanted; ++closed) {
-        PokopiaVkTexture *texture = victims[closed];
+    for (; closed < count; ++closed) {
+        if (early && !victims[closed].whole)
+            break;
+        /* finish a block that was begun */
+        if (released >= wanted && !(closed && victims[closed].whole && victims[closed].block &&
+                                    victims[closed].block == victims[closed - 1].block))
+            break;
+        PokopiaVkTexture *texture = victims[closed].texture;
         const PokopiaVkTexture kept = *texture;
         released += texture->backing.bytes;
         pokopia_vk_texture_close(adapter, texture); /* unlinks it */
@@ -408,6 +466,11 @@ static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wa
         };
     }
     free(victims);
+    if (early) {
+        lazy_early += closed;
+        lazy_early_bytes += released;
+        return released;
+    }
     ++lazy_events;
     lazy_released += closed;
     lazy_released_bytes += released;
@@ -420,6 +483,32 @@ static uint64_t release_lazy_textures(PokopiaVkAdapter *adapter, VkDeviceSize wa
     }
     return released;
 }
+
+#if defined(__PROSPERO__)
+/* Once a second, on the thread that samples textures. The space new textures need is made out of idle ones while the
+ * largest free block is still big: near zero, freed 1 MiB blocks lie scattered and the C heap cannot grow into them. */
+void pokopia_vk_memory_tick(PokopiaVkAdapter *adapter)
+{
+    enum { MARKS = 64, LONG_IDLE_S = 60, SHORT_IDLE_S = 15 };
+    static uint64_t marks[MARKS], seconds, last_ns;
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    const uint64_t now = (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
+    if (last_ns && now - last_ns < 1000000000)
+        return;
+    last_ns = now;
+    marks[seconds++ % MARKS] = pokopia_replay_job_epoch;
+    const size_t available = pokopia_orbis_largest_free() >> 20;
+    const unsigned held = pokopia_orbis_reserve_fill();
+    const bool low = available < 96 || held < 4;
+    if (!low && available >= 256)
+        return;
+    const unsigned idle = low ? SHORT_IDLE_S : LONG_IDLE_S;
+    if (seconds > idle && release_lazy_textures(adapter, (VkDeviceSize)(low ? 64 : 32) << 20,
+                                                marks[(seconds - 1 - idle) % MARKS], true))
+        (void)pokopia_orbis_reserve_fill();
+}
+#endif
 
 void pokopia_vk_texture_close(PokopiaVkAdapter *adapter, PokopiaVkTexture *texture)
 {

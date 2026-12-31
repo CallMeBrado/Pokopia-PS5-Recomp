@@ -483,10 +483,13 @@ class Builder:
                 "boot/r41-cold-check/loader_native.c": ("loader_native",),
                 "gfx-bridge/debug_overlay_pixels.h": ("loader_native", "live_present"),
                 "gfx-bridge/live_draw_generic.inc": ("live_draw",),
+                "gfx-bridge/live_texture_upload.c": ("live_texture_upload",),
                 "gfx-bridge/mods.c": ("mods",),
                 "gfx-bridge/mods.h": ("loader_native", "mods"),
+                "gfx-bridge/nvn_replay.c": ("nvn_replay",),
                 "gfx-bridge/orbis_memory.c": ("orbis_memory",),
                 "gfx-bridge/orbis_memory.h": ("loader_native", "orbis_memory"),
+                "gfx-bridge/vk_adapter.c": ("vk_adapter",),
                 "horizon/thread.c": ("thread",),
                 "horizon/thread.h": ("loader_native", "thread"),
             }

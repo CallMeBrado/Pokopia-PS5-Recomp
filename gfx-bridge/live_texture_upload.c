@@ -1277,6 +1277,13 @@ VkResult pokopia_live_texture_prepare_sample(PokopiaLiveTextureUpload *upload, c
 {
     if (!info || !info->native)
         return prepare_sample_slow(upload, info);
+#if defined(__PROSPERO__)
+    static uint64_t tick_epoch;
+    if (tick_epoch != pokopia_replay_job_epoch) {
+        tick_epoch = pokopia_replay_job_epoch;
+        pokopia_vk_memory_tick(upload->adapter);
+    }
+#endif
     const PokopiaVkTexture *texture = info->native;
     /* R92: after a prompts/confirm change, a glyph texture is uploaded again
      * from the game's bytes with the matching patch when next sampled. */

@@ -293,6 +293,7 @@ struct NvnReplay {
     RecordedList *lists;
     NvnReplayMemoryRequest memory_request;
     uint64_t next_handle;
+    bool handles_wrapped;
     /* R63: NVN command handles are plain memory the game reuses without ever
      * calling nvnDeviceFinalizeCommandHandle, so every recorded list was kept
      * forever. R62 stopped at EndRecording once that leak (and the bigger R61
@@ -302,6 +303,13 @@ struct NvnReplay {
     uint64_t use_clock;
 };
 
+/* Handles handed to the game. Up to 1.5.4 the range ended at 0x7f20000000 (33.5 million lists) and the game stopped
+ * there after 15 to 20 hours. It is 14 times larger now and starts over at its end. Nothing reads through a handle,
+ * so other mappings at these addresses do not matter. */
+#ifndef NVN_REPLAY_HANDLE_END
+#define NVN_REPLAY_HANDLE_END UINT64_C(0x7ff0000000)
+#endif
+#define NVN_REPLAY_HANDLE_BASE UINT64_C(0x7f10000000)
 enum { LIST_CACHE_BYTES = 12u * 1024 * 1024, LIST_CACHE_KEEP = 64 };
 const char *nvn_replay_boundary_reason;
 uint64_t nvn_replay_lists_evicted, nvn_replay_evicted_submits;
@@ -315,7 +323,7 @@ NvnReplay *nvn_replay_create(const NvnReplayConfig *config)
     NvnReplay *replay = calloc(1, sizeof *replay);
     if (replay) {
         replay->config = *config;
-        replay->next_handle = UINT64_C(0x7f10000000);
+        replay->next_handle = NVN_REPLAY_HANDLE_BASE;
     }
     return replay;
 }
@@ -413,6 +421,28 @@ static RecordedList **find_list(NvnReplay *replay, uint64_t handle)
     while (*link && (*link)->handle != handle)
         link = &(*link)->next;
     return link;
+}
+
+/* True for a handle this replay gave out, whether or not its list is still cached. */
+static bool issued_handle(const NvnReplay *replay, uint64_t handle)
+{
+    return handle >= NVN_REPLAY_HANDLE_BASE && !(handle & 7) &&
+        handle < (replay->handles_wrapped ? NVN_REPLAY_HANDLE_END : replay->next_handle);
+}
+
+/* The next free handle; after the range started over, not one a cached list still has. */
+static uint64_t take_handle(NvnReplay *replay)
+{
+    uint64_t handle;
+    do {
+        if (replay->next_handle >= NVN_REPLAY_HANDLE_END) {
+            replay->next_handle = NVN_REPLAY_HANDLE_BASE;
+            replay->handles_wrapped = true;
+        }
+        handle = replay->next_handle;
+        replay->next_handle += 8;
+    } while (replay->handles_wrapped && *find_list(replay, handle));
+    return handle;
 }
 
 bool nvn_replay_take_memory_request(NvnReplay *replay, NvnReplayMemoryRequest *request)
@@ -3798,8 +3828,6 @@ static NvnFrontReplyKind end_recording(NvnReplay *replay, uint64_t x[32])
     Recording *recording = *link;
     if (!recording)
         return NVN_FRONT_INVALID_GUEST;
-    if (replay->next_handle >= UINT64_C(0x7f20000000))
-        { nvn_replay_boundary_reason = "end recording: handle space exhausted"; return NVN_FRONT_BOUNDARY; }
 
     const size_t bytes = sizeof(RecordedList) + recording->used;
     trim_lists(replay);
@@ -3822,7 +3850,7 @@ static NvnFrontReplyKind end_recording(NvnReplay *replay, uint64_t x[32])
     recording->stream = NULL;
     recording->capacity = 0;
     *list = (RecordedList){ .next = replay->lists, .device = recording->device,
-        .handle = replay->next_handle, .count = recording->count, .bytes = bytes,
+        .handle = take_handle(replay), .count = recording->count, .bytes = bytes,
         .last_use = ++replay->use_clock, .operations = operations, .capacity = capacity };
     replay->list_bytes += bytes;
     ++replay->list_count;
@@ -3830,7 +3858,6 @@ static NvnFrontReplyKind end_recording(NvnReplay *replay, uint64_t x[32])
     nvn_replay_cached_lists = replay->list_count;
     remove_recording(link);
     replay->lists = list;
-    replay->next_handle += 8;
 #if defined(__PROSPERO__)
     pokopia_trace_producer("rec-seal", 0, x[0], list->handle);
 #endif
@@ -3939,7 +3966,7 @@ static NvnFrontReplyKind submit(NvnReplay *replay, uint64_t device, uint32_t cou
         if (!list) {
             uint64_t handle;
             memcpy(&handle, handles + i * sizeof handle, sizeof handle);
-            if (handle >= UINT64_C(0x7f10000000) && handle < replay->next_handle && !(handle & 7)) {
+            if (issued_handle(replay, handle)) {
                 /* R63: evicted from the list cache; its draws are lost for this submit. */
                 ++nvn_replay_evicted_submits;
                 note_skip("submit: command list was evicted from the list cache");
@@ -4238,7 +4265,7 @@ NvnFrontReplyKind nvn_replay_dispatch_keyed(NvnReplay *replay, const char *name,
          * evicted (R63) has nothing left to free. The game finalizes some long-
          * lived lists much later (saving a Pokemon freed handle 0x7f10000010
          * after ~1.2M evictions), and treating that as invalid stopped the game. */
-        if (!*link && x[1] >= UINT64_C(0x7f10000000) && x[1] < replay->next_handle && !(x[1] & 7))
+        if (!*link && issued_handle(replay, x[1]))
             return NVN_FRONT_HANDLED;
         if (!*link || (*link)->device != x[0])
             return NVN_FRONT_INVALID_GUEST;

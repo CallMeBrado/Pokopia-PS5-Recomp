@@ -95,6 +95,10 @@ void pokopia_vk_texture_close(PokopiaVkAdapter *adapter, PokopiaVkTexture *textu
 void pokopia_vk_texture_lazy_backed(PokopiaVkTexture *texture);
 /* 1.3.13: one log line on lazily backed textures and the ones released when memory ran out. */
 void pokopia_vk_texture_memory_brief(FILE *log);
+#if defined(__PROSPERO__)
+/* Called before a texture is prepared for sampling: gives up long unused ones while memory runs low. */
+void pokopia_vk_memory_tick(PokopiaVkAdapter *adapter);
+#endif
 /* Guest command buffers can outlive individual NVN queue objects. Serialize
  * allocation and release, and retire any submission before release. */
 VkResult pokopia_vk_command_buffer_open(PokopiaVkAdapter *adapter, VkCommandBuffer *command);
