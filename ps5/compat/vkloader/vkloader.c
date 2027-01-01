@@ -14,11 +14,11 @@
 #include <orbis/libkernel.h>
 #endif
 
-// The instance every non-global resolve needs. One driver, one instance: the engine creates exactly one, and a
-// second would want its own table - which is a loader's job and this is not one, so it says so rather than
-// pretending.
+// The instance every non-global resolve needs: the newest one. The setup screen opens an instance and destroys it,
+// then the game opens its own in the same process. 1.5.5 and older kept the first here, and resolved through freed
+// memory what the setup screen had not called: most new players' first start aborted on vkUnmapMemory. What is
+// already resolved stays good, as the driver's entry points are the same for every instance.
 static VkInstance g_instance;
-static unsigned   g_instances;
 
 /* ⚠ A FILE TOO, BECAUSE klog IS NOT WHERE THIS PROJECT READS. vkl_missing aborts, and until now it said so only
  * through sceKernelDebugOutText - so a run that died on a missing entry point looked, in every log this project
@@ -100,13 +100,7 @@ vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, const VkAllocationCall
   if(r != VK_SUCCESS)
     return r;
 
-  ++g_instances;
-  if(g_instances > 1)
-    // Not fatal: the second instance works, and only calls made through the pointers this file caches would go
-    // to the first. Said out loud because it is a limit rather than a bug, and a silent one would be a bug.
-    vkl_log("vkloader: instance #%s created - later resolves still use the first", "2+");
-  else
-    g_instance = *pInstance;
+  g_instance = *pInstance;
   return r;
 }
 

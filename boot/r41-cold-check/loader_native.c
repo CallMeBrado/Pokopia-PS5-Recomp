@@ -8839,15 +8839,21 @@ static void fatal_signal(int signal, siginfo_t *info, void *context)
                 const uint64_t hi = anchor + (UINT64_C(512) << 20);
                 const uint64_t *stack = (const uint64_t *)(uintptr_t)rsp;
                 int found = 0;
-                for (int i = 0; rsp && i < 256 && found < 24; ++i) {
-                    const uint64_t word = stack[i];
-                    if (word < lo || word >= hi)
-                        continue;
-                    n = snprintf(detail, sizeof detail, "  stack[%d]=%#" PRIx64 "\n", i, word);
-                    if (n > 0)
-                        (void)!write(fd, detail, (size_t)n);
-                    ++found;
+                /* Guarded too: near the top of a thread's stack the next words are not mapped, and that second
+                 * fault was reported in place of the real one. */
+                if (!setjmp(memscan_jump)) {
+                    memscan_guarded = 1;
+                    for (int i = 0; rsp && i < 256 && found < 24; ++i) {
+                        const uint64_t word = stack[i];
+                        if (word < lo || word >= hi)
+                            continue;
+                        n = snprintf(detail, sizeof detail, "  stack[%d]=%#" PRIx64 "\n", i, word);
+                        if (n > 0)
+                            (void)!write(fd, detail, (size_t)n);
+                        ++found;
+                    }
                 }
+                memscan_guarded = 0;
             }
 #endif
             fsync(fd);

@@ -492,6 +492,7 @@ class Builder:
                 "gfx-bridge/vk_adapter.c": ("vk_adapter",),
                 "horizon/thread.c": ("thread",),
                 "horizon/thread.h": ("loader_native", "thread"),
+                "ps5/compat/vkloader/vkloader.c": ("vkloader",),
             }
 
             def current(name):
